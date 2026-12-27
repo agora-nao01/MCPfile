@@ -9,11 +9,15 @@ license = "MIT"
 name = "mcpfile"
 path = "src/main.rs"
 
+[features]
+default = ["gui"]
+gui = ["dep:eframe", "dep:egui_extras", "dep:dirs"]
+
 [dependencies]
-eframe = { version = "0.33.3", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
-egui_extras = "0.33.3"
+eframe = { version = "0.33.3", optional = true, default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
+egui_extras = { version = "0.33.3", optional = true }
 serde_json = "1.0"
-dirs = "5.0"
+dirs = { version = "5.0", optional = true }
 
 [profile.release]
 opt-level = 2

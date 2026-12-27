@@ -44,15 +44,18 @@ Na interface, a aba MCP gera esse JSON com o caminho do executável já preenchi
 
 O modo stdio não precisa de token: o próprio cliente inicia o processo e fala com ele por stdin/stdout.
 
-## Túnel público automático (Cloudflare)
+## URL pública pelo GitHub Codespaces
 
-Com o `cloudflared` instalado, um comando sobe o servidor HTTP e o túnel juntos e mostra a URL pública:
+O GitHub Pages não roda o servidor MCP (ele só entrega arquivos estáticos). Para ter uma URL pública
+HTTPS de verdade, sem Cloudflare Tunnel, abra o projeto no GitHub Codespaces:
 
-```bash
-bash linux/start.sh --http 8080 --root "$HOME" --tunnel
-```
+https://codespaces.new/agora-nao01/MCPfile
 
-Na interface, o botão "Iniciar servidor + túnel" da aba MCP faz o mesmo. O túnel também exige o token.
+O devcontainer compila e inicia o servidor na porta 8080. No terminal do Codespace, rode
+`bash .devcontainer/start.sh` para ver a URL e o token, e deixe a porta `8080` como **Public** na aba
+**PORTS**. A URL fica `https://NOME-DO-CODESPACE-8080.app.github.dev/mcp` e também exige o token.
+
+Para o modo local (sem URL pública), continue usando `bash linux/start.sh --http 8080 --root "$HOME"`.
 
 ## Terminal para a IA
 

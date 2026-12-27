@@ -1,7 +1,8 @@
+mod codespaces;
 mod explorer;
+#[cfg(feature = "gui")]
 mod gui;
 mod mcp;
-mod tunnel;
 
 use explorer::{FileExplorer, TOOL_NAMES};
 use std::sync::{Arc, RwLock};
@@ -21,18 +22,19 @@ Modos:
 
 Opções:
   --root <pasta>     Pasta raiz acessível pelas ferramentas. Padrão: variável MCP_FILE_ROOT ou a pasta atual.
-  --host <endereço>  Endereço do modo HTTP. Padrão: 127.0.0.1.
+  --host <endereço>  Endereço do modo HTTP. Padrão: 127.0.0.1 (0.0.0.0 dentro do GitHub Codespaces).
   --token <token>    Token exigido no cabeçalho \"Authorization: Bearer <token>\" do modo HTTP.
                       Padrão: variável MCP_FILE_TOKEN ou um token gerado automaticamente (impresso no console).
-  --tunnel           Com --http, inicia o cloudflared automaticamente e mostra a URL pública HTTPS.
   --help, -h         Mostra esta ajuda.
   --version, -v      Mostra a versão.
+
+No GitHub Codespaces (CODESPACE_NAME definido), o modo HTTP mostra a URL pública
+https://NOME-DO-CODESPACE-PORTA.app.github.dev/mcp. O devcontainer do projeto já inicia o servidor.
 
 Exemplos:
   mcpfile
   mcpfile --stdio --root /home/usuario/Documentos
   mcpfile --http 8080 --root /home/usuario/Documentos --token minha-chave-secreta
-  mcpfile --http 8080 --root /home/usuario/Documentos --tunnel
 ";
 
 fn main() {
@@ -41,9 +43,8 @@ fn main() {
     let mut stdio = false;
     let mut http = false;
     let mut port: u16 = 8080;
-    let mut host = "127.0.0.1".to_string();
+    let mut host = codespaces::default_host().to_string();
     let mut token: Option<String> = None;
-    let mut tunnel = false;
 
     let mut i = 0;
     while i < argv.len() {
@@ -77,7 +78,6 @@ fn main() {
                 i += 1;
                 token = argv.get(i).cloned();
             }
-            "--tunnel" => tunnel = true,
             "--help" | "-h" => {
                 print!("{}", USAGE);
                 return;
@@ -116,14 +116,11 @@ fn main() {
         let token_val = token
             .clone()
             .or_else(|| std::env::var("MCP_FILE_TOKEN").ok())
+            .filter(|t| !t.trim().is_empty())
             .unwrap_or_else(|| {
                 let t = generate_token();
                 eprintln!("[mcpfile] Nenhum --token/MCP_FILE_TOKEN informado. Token gerado para esta sessão:");
                 eprintln!("[mcpfile]   {}", t);
-                eprintln!(
-                    "[mcpfile] Toda requisição ao servidor HTTP precisa do cabeçalho: Authorization: Bearer {}",
-                    t
-                );
                 t
             });
         let token_for_log = token_val.clone();
@@ -136,29 +133,18 @@ fn main() {
                     root_text,
                     TOOL_NAMES.len()
                 );
-                let _tunnel = if tunnel {
-                    let t = match tunnel::TunnelHandle::start(handle.port) {
-                        Ok(t) => t,
-                        Err(e) => {
-                            eprintln!("[mcpfile] {}", e);
-                            std::process::exit(1);
-                        }
-                    };
-                    match t.wait_ready(Duration::from_secs(40)) {
-                        Ok(public_base) => {
-                            let public_mcp = format!("{}/mcp", public_base.trim_end_matches('/'));
-                            eprintln!("[mcpfile] Túnel público pronto: {}", public_mcp);
-                            eprintln!("[mcpfile] Cabeçalho: Authorization: Bearer {}", token_for_log);
-                        }
-                        Err(e) => {
-                            eprintln!("[mcpfile] {}", e);
-                            std::process::exit(1);
-                        }
-                    }
-                    Some(t)
-                } else {
-                    None
-                };
+                if let Some(public_base) = codespaces::public_base_url(handle.port) {
+                    let public_mcp = format!("{}/mcp", public_base.trim_end_matches('/'));
+                    eprintln!("[mcpfile] URL pública do Codespaces: {}", public_mcp);
+                    eprintln!(
+                        "[mcpfile] Cabeçalho: Authorization: Bearer {}",
+                        token_for_log
+                    );
+                    eprintln!(
+                        "[mcpfile] Se a porta não estiver pública, abra a aba PORTS do Codespaces e mude a porta {} para Public.",
+                        handle.port
+                    );
+                }
                 loop {
                     std::thread::sleep(Duration::from_secs(3600));
                 }
@@ -170,29 +156,39 @@ fn main() {
         }
     }
 
-    let exp = match FileExplorer::new(&root_arg) {
-        Ok(e) => e,
-        Err(e) => {
-            eprintln!("[mcpfile] {}", e);
+    #[cfg(feature = "gui")]
+    {
+        let exp = match FileExplorer::new(&root_arg) {
+            Ok(e) => e,
+            Err(e) => {
+                eprintln!("[mcpfile] {}", e);
+                std::process::exit(1);
+            }
+        };
+        let shared = Arc::new(RwLock::new(exp));
+        let options = eframe::NativeOptions {
+            viewport: eframe::egui::ViewportBuilder::default()
+                .with_title("MCPfile")
+                .with_inner_size([1100.0, 720.0])
+                .with_min_inner_size([760.0, 480.0]),
+            ..Default::default()
+        };
+        let result = eframe::run_native(
+            "MCPfile",
+            options,
+            Box::new(move |cc| Ok(Box::new(gui::App::new(cc, shared)))),
+        );
+        if let Err(e) = result {
+            eprintln!("[mcpfile] Falha ao abrir a interface: {}", e);
             std::process::exit(1);
         }
-    };
-    let shared = Arc::new(RwLock::new(exp));
-    let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("MCPfile")
-            .with_inner_size([1100.0, 720.0])
-            .with_min_inner_size([760.0, 480.0]),
-        ..Default::default()
-    };
-    let result = eframe::run_native(
-        "MCPfile",
-        options,
-        Box::new(move |cc| Ok(Box::new(gui::App::new(cc, shared)))),
-    );
-    if let Err(e) = result {
-        eprintln!("[mcpfile] Falha ao abrir a interface: {}", e);
-        std::process::exit(1);
+    }
+
+    #[cfg(not(feature = "gui"))]
+    {
+        let _ = root_arg;
+        eprintln!("[mcpfile] Este binário foi compilado sem interface gráfica. Use --stdio ou --http [porta].");
+        std::process::exit(2);
     }
 }
 
