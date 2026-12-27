@@ -6,7 +6,7 @@
     <title>MCPfile - Explorador de arquivos com MCP para as IAs mais usadas</title>
     <meta
       name="description"
-      content="Explorador de arquivos de desktop com MCP (Model Context Protocol). Feito em Rust. Tem janela, aba MCP, terminal para a IA e URL pública pelo GitHub Codespaces. Configuração para Claude, ChatGPT, Gemini, Cursor, VS Code Copilot, Windsurf e Cline."
+      content="Explorador de arquivos de desktop com MCP (Model Context Protocol). Feito em Rust. Tem janela, aba MCP e funciona em Linux, Windows, Android e macOS. Configuração para Claude, ChatGPT, Gemini, Cursor, VS Code Copilot, Windsurf e Cline."
     />
     <link rel="stylesheet" href="style.css" />
   </head>
@@ -16,14 +16,12 @@
       <h1>MCPfile</h1>
       <p class="lead">
         Um explorador de arquivos normal, com janela, pastas e busca. E com MCP dentro: uma aba
-        <strong>MCP</strong> configura a pasta da IA, liga o servidor, gera o JSON com URL e token e ainda
-        dá à IA um terminal bash para compilar e usar chmod. Para uma URL pública de verdade, abra o
-        projeto no <strong>GitHub Codespaces</strong> e use a URL <code>*.app.github.dev</code>.
+        <strong>MCP</strong> configura a pasta da IA, liga o servidor, abre o túnel Cloudflare sozinha,
+        gera o JSON com URL e token e ainda dá à IA um terminal bash para compilar e usar chmod.
         Feito em Rust.
       </p>
       <div class="actions">
-        <a class="btn primary" href="https://codespaces.new/agora-nao01/MCPfile">Abrir no GitHub Codespaces</a>
-        <a class="btn" href="https://github.com/agora-nao01/MCPfile">Ver o repositório</a>
+        <a class="btn primary" href="https://github.com/agora-nao01/MCPfile">Ver o repositório</a>
         <a class="btn" href="#config">Gerar configuração</a>
       </div>
     </header>
@@ -38,33 +36,13 @@
           <li><strong>Servidor MCP Streamable HTTP</strong> (<code>--http 8080</code>): atende em <code>POST /mcp</code>, por exemplo em <code>http://127.0.0.1:8080/mcp</code>. Exige o cabeçalho <code>Authorization: Bearer &lt;token&gt;</code>.</li>
         </ul>
         <p>
-          Dentro do GitHub Codespaces, a porta 8080 vira uma URL pública HTTPS do GitHub, sem túnel
-          Cloudflare: <code>https://NOME-DO-CODESPACE-8080.app.github.dev/mcp</code>. O devcontainer do
-          projeto compila e inicia o servidor MCP sozinho.
+          Com <code>--tunnel</code> (ou o botão "Iniciar servidor + túnel" na janela), o app inicia o
+          <code>cloudflared</code> sozinho, descobre a URL pública <code>https://...trycloudflare.com</code> e
+          já monta a configuração HTTP pronta para o cliente. Não é preciso abrir outro terminal.
         </p>
         <p>
-          Toda operação de arquivo do MCP fica presa à pasta raiz: caminhos que tentam sair dela, inclusive
-          por links simbólicos, são recusados.
-        </p>
-      </section>
-
-      <section id="codespaces">
-        <h2>MCP real com GitHub Codespaces</h2>
-        <p>
-          O GitHub Pages só entrega arquivos estáticos, então ele não roda o servidor MCP. O Codespaces roda:
-          ele cria uma máquina Linux na nuvem com o projeto, compila o MCPfile e expõe a porta 8080 em HTTPS.
-        </p>
-        <ol>
-          <li>Clique em <a href="https://codespaces.new/agora-nao01/MCPfile">Abrir no GitHub Codespaces</a> e aguarde o ambiente ficar pronto.</li>
-          <li>O devcontainer compila o servidor e roda <code>bash .devcontainer/start.sh</code>. No terminal do Codespace, ele mostra a URL pública e o token.</li>
-          <li>Na aba <strong>PORTS</strong>, clique com o botão direito na porta <code>8080</code> e escolha <strong>Port Visibility</strong> &gt; <strong>Public</strong>. (O script tenta fazer isso sozinho; se o token não tiver permissão, faça na mão.)</li>
-          <li>Copie a URL <code>https://NOME-8080.app.github.dev/mcp</code> e o token para o conector do ChatGPT (ou gere o JSON aqui embaixo e cole).</li>
-        </ol>
-        <pre><code>bash .devcontainer/start.sh</code></pre>
-        <p class="hint">
-          O Codespace consome seus minutos grátis do GitHub e precisa ficar ligado para a URL funcionar.
-          Ao reiniciar, confira de novo a visibilidade Public da porta 8080. Os arquivos acessíveis pela IA
-          são os do Codespace, não os do seu computador.
+          Toda operação do MCP fica presa à pasta raiz: caminhos que tentam sair dela, inclusive por links
+          simbólicos, são recusados.
         </p>
       </section>
 
@@ -83,11 +61,11 @@
           <article class="card">
             <h3>MCP</h3>
             <p>
-              Troca a pasta raiz, gera um token automaticamente, inicia e para o servidor HTTP e gera os JSONs
-              de configuração (stdio e HTTP, formatos <code>mcpServers</code> e <code>servers</code> do VS Code)
-              com o token já preenchido. Dentro do GitHub Codespaces, mostra a URL pública
-              <code>*.app.github.dev</code> automaticamente. Também gera o comando do Claude Code e um link
-              que abre este site já preenchido com a URL pública e o token.
+              Troca a pasta raiz, gera um token automaticamente, inicia e para o servidor HTTP, abre e para o
+              túnel Cloudflare sem sair do app, mostra a URL pública e gera os JSONs de configuração (stdio e
+              HTTP, formatos <code>mcpServers</code> e <code>servers</code> do VS Code) com o token já
+              preenchido. Também gera o comando do Claude Code e um link que abre este site já preenchido
+              com a URL pública e o token.
             </p>
           </article>
         </div>
@@ -95,15 +73,11 @@
 
       <section>
         <h2>Estrutura</h2>
-        <p>O projeto tem cinco pastas principais e a pasta <code>.devcontainer</code> para o GitHub Codespaces. O código fica em <code>main</code> e usa Rust com <code>eframe</code>/<code>egui</code> (janela) e <code>serde_json</code>.</p>
+        <p>O projeto tem cinco pastas. O código fica em <code>main</code> e usa Rust com <code>eframe</code>/<code>egui</code> (janela) e <code>serde_json</code>.</p>
         <div class="grid">
           <article class="card">
             <h3>main/</h3>
             <p>Código Rust, build, site e arquivos usados em todas as versões.</p>
-          </article>
-          <article class="card">
-            <h3>.devcontainer/</h3>
-            <p>Configuração do GitHub Codespaces: compila sem interface e inicia o servidor MCP na porta 8080.</p>
           </article>
           <article class="card">
             <h3>linux/</h3>
@@ -159,8 +133,7 @@ bash main/build.sh
         <p>
           Para rodar só o servidor MCP:
           <code>./main/dist/mcpfile --stdio --root /caminho/da/pasta</code> ou
-          <code>./main/dist/mcpfile --http 8080 --root /caminho/da/pasta</code>.
-          No GitHub Codespaces, use <code>bash .devcontainer/start.sh</code>.
+          <code>./main/dist/mcpfile --http 8080 --root /caminho/da/pasta --tunnel</code>.
         </p>
       </section>
 
@@ -196,8 +169,8 @@ bash main/build.sh
           </label>
           <div id="http-fields" class="http-fields">
             <label>
-              URL pública (no Codespaces: https://NOME-DO-CODESPACE-8080.app.github.dev)
-              <input id="url" type="text" spellcheck="false" placeholder="https://NOME-DO-CODESPACE-8080.app.github.dev" />
+              URL pública do túnel (o app mostra ao iniciar o servidor + túnel)
+              <input id="url" type="text" spellcheck="false" placeholder="https://algo.trycloudflare.com" />
             </label>
             <label>
               Token do servidor HTTP (Authorization: Bearer)
@@ -253,11 +226,11 @@ bash main/build.sh
           <article class="card">
             <h3>ChatGPT</h3>
             <p>
-              Conectores do ChatGPT usam um endereço HTTPS público, não um comando local. Abra o projeto no
-              GitHub Codespaces, deixe a porta 8080 como Public na aba PORTS e use a URL
-              <code>https://NOME-8080.app.github.dev/mcp</code>. Configure o cabeçalho
-              <code>Authorization: Bearer &lt;token&gt;</code> (o script do Codespace gera o token e o JSON
-              HTTP prontos). Leia a seção "Segurança" antes.
+              Conectores do ChatGPT usam um endereço HTTPS público, não um comando local. Na aba MCP do app,
+              clique em "Iniciar servidor + túnel": o app inicia o <code>cloudflared</code> sozinho e mostra a
+              URL <code>https://...trycloudflare.com/mcp</code>. Use essa URL no conector e configure o cabeçalho
+              <code>Authorization: Bearer &lt;token&gt;</code> (o app gera o token e o JSON HTTP prontos). Leia a
+              seção "Segurança" antes.
             </p>
           </article>
         </div>
@@ -266,14 +239,13 @@ bash main/build.sh
       <section>
         <h2>Modo HTTP</h2>
         <pre><code>./main/dist/mcpfile --http 8080 --root /caminho/da/pasta --token minha-chave-secreta
-# no GitHub Codespaces:
-bash .devcontainer/start.sh</code></pre>
+./main/dist/mcpfile --http 8080 --root /caminho/da/pasta --tunnel</code></pre>
         <p>
           O ponto de entrada MCP fica em <code>http://127.0.0.1:8080/mcp</code>. O endereço padrão escuta só
-          na própria máquina; dentro do GitHub Codespaces, o app detecta o ambiente, escuta em
-          <code>0.0.0.0</code> e mostra a URL pública <code>https://NOME-8080.app.github.dev/mcp</code>.
-          Use <code>--host 0.0.0.0</code> apenas em rede confiável. Sem <code>--token</code> nem a variável
-          <code>MCP_FILE_TOKEN</code>, o app gera um token e mostra no console.
+          na própria máquina. Use <code>--host 0.0.0.0</code> apenas em rede confiável. Sem <code>--token</code>
+          nem a variável <code>MCP_FILE_TOKEN</code>, o app gera um token e mostra no console. Com
+          <code>--tunnel</code>, ele inicia o <code>cloudflared</code> e imprime a URL pública. Na interface, o
+          botão "Iniciar servidor + túnel" da aba MCP faz o mesmo.
         </p>
         <pre><code>curl http://127.0.0.1:8080/ -H "Authorization: Bearer SEU_TOKEN"</code></pre>
         <p>Para ver o estado do servidor, use o endereço acima com o cabeçalho do token.</p>
@@ -284,8 +256,7 @@ bash .devcontainer/start.sh</code></pre>
         <ul>
           <li>O servidor só aceita caminhos dentro da pasta raiz informada em <code>--root</code> ou na aba MCP.</li>
           <li>Links simbólicos que apontam para fora da raiz são recusados.</li>
-          <li>O modo HTTP exige <code>Authorization: Bearer &lt;token&gt;</code> em toda requisição (menos o OPTIONS). A URL pública do Codespaces também exige o token. Guarde o token como uma senha.</li>
-          <li>A porta pública do Codespaces fica acessível a quem tiver a URL. Use só com o token forte gerado pelo app e não compartilhe a URL sem o token.</li>
+          <li>O modo HTTP exige <code>Authorization: Bearer &lt;token&gt;</code> em toda requisição (menos o OPTIONS). O túnel público também exige o token. Guarde o token como uma senha.</li>
           <li><code>run_command</code> executa comandos bash com as permissões do seu usuário e pode acessar arquivos fora da raiz (por exemplo, para compilar ou dar chmod). Use só com clientes MCP de confiança.</li>
           <li>Use uma raiz com os arquivos que a IA pode ler e alterar. Evite a pasta pessoal inteira.</li>
         </ul>

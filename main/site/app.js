@@ -50,7 +50,7 @@ function isVscode(format) {
 function endpointFromUrl(rawUrl) {
   const base = rawUrl.trim().replace(/\/+$/, '');
   if (base === '') {
-    return 'https://NOME-DO-CODESPACE-8080.app.github.dev/mcp';
+    return 'https://SEU-ENDERECO.trycloudflare.com/mcp';
   }
   return base.endsWith('/mcp') ? base : `${base}/mcp`;
 }
@@ -112,7 +112,7 @@ function update() {
     2,
   );
   where.textContent = http
-    ? 'Para clientes que aceitam MCP por HTTP (ChatGPT, Claude e outros). O servidor precisa estar ligado no GitHub Codespaces, com a porta 8080 em Public; o cabeçalho Authorization vai junto no JSON. A IA acessa os arquivos do Codespace dentro da pasta raiz.'
+    ? 'Para clientes que aceitam MCP por HTTP (ChatGPT, Claude e outros). O servidor precisa estar ligado; o cabeçalho Authorization vai junto no JSON. A IA só acessa a pasta raiz do app.'
     : info.where;
 
   if (http) {

@@ -1,12 +1,13 @@
-use crate::codespaces;
 use crate::explorer::{iso_time, FileExplorer, TOOL_NAMES};
 use crate::mcp::{self, HttpHandle, SharedExplorer};
+use crate::tunnel::TunnelHandle;
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -52,6 +53,7 @@ pub struct App {
     tab: Tab,
     dialog: Option<Dialog>,
     http: Option<HttpHandle>,
+    tunnel: Option<TunnelHandle>,
     http_port: String,
     http_token_input: String,
     active_token: Option<String>,
@@ -79,6 +81,7 @@ impl App {
             tab: Tab::Explorer,
             dialog: None,
             http: None,
+            tunnel: None,
             http_port: "8080".to_string(),
             http_token_input: String::new(),
             active_token: None,
@@ -371,7 +374,7 @@ impl App {
                 } else {
                     self.http_token_input.trim().to_string()
                 };
-                match mcp::start_http(self.explorer.clone(), codespaces::default_host(), port, token.clone()) {
+                match mcp::start_http(self.explorer.clone(), "127.0.0.1", port, token.clone()) {
                     Ok(h) => {
                         self.status = format!("Servidor HTTP em {}", h.url);
                         self.error = None;
@@ -393,13 +396,79 @@ impl App {
         }
     }
 
+    fn start_tunnel(&mut self) {
+        if self.tunnel.is_some() {
+            return;
+        }
+        let port = match &self.http {
+            Some(h) if h.is_running() => h.port,
+            _ => {
+                self.error = Some("Inicie o servidor HTTP antes de abrir o túnel.".to_string());
+                return;
+            }
+        };
+        match TunnelHandle::start(port) {
+            Ok(t) => {
+                self.tunnel = Some(t);
+                self.error = None;
+                self.status = "Abrindo túnel Cloudflare...".to_string();
+            }
+            Err(e) => {
+                self.error = Some(e);
+                self.status.clear();
+            }
+        }
+    }
+
+    fn stop_tunnel(&mut self) {
+        if let Some(mut t) = self.tunnel.take() {
+            t.stop();
+        }
+        self.status = "Túnel público parado.".to_string();
+    }
+
     fn stop_server(&mut self) {
+        if let Some(mut t) = self.tunnel.take() {
+            t.stop();
+        }
         if let Some(mut h) = self.http.take() {
             h.stop();
         }
         self.active_token = None;
         self.error = None;
         self.status = "Servidor HTTP parado.".to_string();
+    }
+
+    fn poll_tunnel(&mut self, ctx: &egui::Context) {
+        let mut failure: Option<String> = None;
+        let mut ready_now: Option<String> = None;
+        let mut waiting = false;
+        if let Some(t) = &self.tunnel {
+            if let Some(url) = t.current_url() {
+                if self.status.starts_with("Abrindo túnel") {
+                    ready_now = Some(url);
+                }
+            } else if t.is_alive() {
+                waiting = true;
+            } else {
+                let tail = t.logs_tail();
+                failure = Some(format!(
+                    "O túnel Cloudflare encerrou antes de ficar pronto.{}",
+                    if tail.is_empty() { String::new() } else { format!(" Log: {}", tail) }
+                ));
+            }
+        }
+        if waiting {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+        if let Some(url) = ready_now {
+            self.status = format!("Túnel público ativo: {}", url);
+            self.error = None;
+        }
+        if failure.is_some() {
+            self.tunnel = None;
+            self.error = failure;
+        }
     }
 
     fn top_bar(&mut self, ctx: &egui::Context) {
@@ -740,8 +809,15 @@ impl App {
                         if ui.button("Parar servidor").clicked() {
                             self.stop_server();
                         }
-                    } else if ui.button("Iniciar servidor").clicked() {
-                        self.start_server();
+                    } else {
+                        if ui.button("Iniciar servidor").clicked() {
+                            self.start_server();
+                        }
+                        if ui.button("Iniciar servidor + túnel").clicked() {
+                            if self.start_server() {
+                                self.start_tunnel();
+                            }
+                        }
                     }
                 });
                 ui.horizontal(|ui| {
@@ -769,36 +845,40 @@ impl App {
                         });
                     }
                     ui.separator();
-                    let port = self.http.as_ref().map(|h| h.port).unwrap_or(0);
-                    let public_base = codespaces::public_base_url(port);
-                    ui.label(egui::RichText::new("URL pública (GitHub Codespaces)").strong());
-                    if let Some(url) = &public_base {
-                        ui.label("Este app está rodando dentro de um GitHub Codespace. Use a URL abaixo no conector; a porta precisa estar como Public na aba PORTS do Codespaces.");
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(egui::RichText::new(format!("URL pública: {}", url)).monospace());
-                            if ui.button("Copiar URL").clicked() {
-                                ctx.copy_text(url.clone());
-                                self.status = "URL pública copiada.".to_string();
-                            }
-                        });
-                        let public_mcp = format!("{}/mcp", url.trim_end_matches('/'));
-                        ui.label(egui::RichText::new(format!("Endereço para o conector: {}", public_mcp)).monospace());
-                        ui.label("No ChatGPT: crie um conector com essa URL e configure o cabeçalho Authorization com o token acima.");
-                    } else {
-                        ui.label("Fora do Codespaces o servidor HTTP fica só local. Para uma URL pública HTTPS, abra o projeto no GitHub Codespaces: o devcontainer compila e inicia o servidor sozinho.");
-                        if ui.button("Abrir no GitHub Codespaces").clicked() {
-                            ctx.open_url(egui::OpenUrl::new_tab(codespaces::OPEN_URL));
-                            self.status = "Abrindo o GitHub Codespaces...".to_string();
+                    ui.label(egui::RichText::new("Túnel público automático (Cloudflare)").strong());
+                    ui.label("O app inicia o cloudflared sozinho e mostra o endereço HTTPS público. Não precisa rodar comando no terminal.");
+                    let tunnel_url = self.tunnel.as_ref().and_then(|t| t.current_url());
+                    let tunnel_alive = self.tunnel.as_ref().map(|t| t.is_alive()).unwrap_or(false);
+                    if self.tunnel.is_some() {
+                        if let Some(url) = &tunnel_url {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(egui::RichText::new(format!("URL pública: {}", url)).monospace());
+                                if ui.button("Copiar URL").clicked() {
+                                    ctx.copy_text(url.clone());
+                                    self.status = "URL pública copiada.".to_string();
+                                }
+                                if ui.button("Parar túnel").clicked() {
+                                    self.stop_tunnel();
+                                }
+                            });
+                            let public_mcp = format!("{}/mcp", url.trim_end_matches('/'));
+                            ui.label(egui::RichText::new(format!("Endereço para o conector: {}", public_mcp)).monospace());
+                            ui.label(
+                                "No ChatGPT: crie um conector com essa URL e configure o cabeçalho Authorization com o token acima.",
+                            );
+                        } else if tunnel_alive {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Abrindo túnel Cloudflare... aguarde a URL aparecer.");
+                            });
                         }
-                        ui.label(
-                            egui::RichText::new("No terminal do Codespace, rode: bash .devcontainer/start.sh (mostra URL e token; depois deixe a porta 8080 como Public na aba PORTS).")
-                                .small(),
-                        );
+                    } else if ui.button("Abrir túnel público (Cloudflare)").clicked() {
+                        self.start_tunnel();
                     }
                     ui.separator();
                     ui.label(egui::RichText::new("Configuração HTTP (URL + token)").strong());
-                    ui.label("Para clientes que aceitam servidor HTTP (ChatGPT e outros). Usa a URL do Codespaces quando disponível; senão, a URL local.");
-                    let http_cfg = self.build_http_config(public_base.as_deref());
+                    ui.label("Para clientes que aceitam servidor HTTP. Use a URL pública quando o túnel estiver ativo.");
+                    let http_cfg = self.build_http_config(tunnel_url.as_deref());
                     let mut http_shown = http_cfg.clone();
                     ui.add(
                         egui::TextEdit::multiline(&mut http_shown)
@@ -811,7 +891,7 @@ impl App {
                             ctx.copy_text(http_cfg.clone());
                             self.status = "Configuração HTTP copiada.".to_string();
                         }
-                        if let Some(url) = &public_base {
+                        if let Some(url) = &tunnel_url {
                             let site_link = self.build_site_link(url);
                             if ui.button("Abrir no site com URL e token").clicked() {
                                 ctx.open_url(egui::OpenUrl::new_tab(site_link.clone()));
@@ -872,7 +952,7 @@ impl App {
                     ("Windsurf", "~/.codeium/windsurf/mcp_config.json."),
                     ("Cline (VS Code)", "Configurações da extensão > MCP Servers > Configure MCP Servers."),
                     ("Gemini CLI", "~/.gemini/settings.json ou o comando acima."),
-                    ("ChatGPT", "Conector com URL HTTPS pública. Use o servidor no GitHub Codespaces (URL https://NOME-8080.app.github.dev/mcp), deixe a porta 8080 como Public na aba PORTS e cole a configuração HTTP (URL + token) no conector."),
+                    ("ChatGPT", "Conector com URL HTTPS pública. Na aba MCP use \"Iniciar servidor + túnel\" e cole a configuração HTTP (URL + token) no conector."),
                     ("Terminal / compilar", "A ferramenta run_command executa comandos bash (Linux/Ubuntu) pela IA, com o diretório inicial dentro da raiz. Use para compilar, dar chmod e rodar scripts."),
                 ];
                 for (name, where_to) in rows {
@@ -883,7 +963,7 @@ impl App {
                 }
                 ui.add_space(6.0);
                 ui.label(
-                    egui::RichText::new("Segurança: o servidor HTTP exige o cabeçalho Authorization: Bearer <token> em toda requisição (menos o preflight OPTIONS). A URL pública do Codespaces também exige esse token. A ferramenta run_command executa comandos com as permissões do seu usuário (pode acessar arquivos fora da raiz): use só com clientes MCP de confiança e com uma raiz que contenha apenas o que a IA pode ver.")
+                    egui::RichText::new("Segurança: o servidor HTTP exige o cabeçalho Authorization: Bearer <token> em toda requisição (menos o preflight OPTIONS). O túnel público também exige esse token. A ferramenta run_command executa comandos com as permissões do seu usuário (pode acessar arquivos fora da raiz): use só com clientes MCP de confiança e com uma raiz que contenha apenas o que a IA pode ver.")
                         .small(),
                 );
                 ui.add_space(12.0);
@@ -1016,6 +1096,7 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_tunnel(ctx);
         self.top_bar(ctx);
         self.status_bar(ctx);
         match self.tab {

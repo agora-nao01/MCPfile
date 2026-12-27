@@ -168,7 +168,6 @@ impl HttpHandle {
         }
     }
 
-    #[cfg(feature = "gui")]
     pub fn is_running(&self) -> bool {
         self.join.as_ref().map(|j| !j.is_finished()).unwrap_or(false)
     }
