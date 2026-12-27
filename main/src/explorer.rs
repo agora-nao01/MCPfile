@@ -5,14 +5,15 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
 const DEFAULT_READ_LINES: i64 = 2000;
 const MAX_LIST_ENTRIES: usize = 1000;
 const MAX_TREE_ENTRIES: usize = 200;
 
-pub const TOOL_NAMES: [&str; 10] = [
+pub const TOOL_NAMES: [&str; 11] = [
     "list_directory",
     "read_file",
     "write_file",
@@ -23,6 +24,7 @@ pub const TOOL_NAMES: [&str; 10] = [
     "search_files",
     "file_info",
     "directory_tree",
+    "run_command",
 ];
 
 pub fn tool_definitions() -> Value {
@@ -148,6 +150,19 @@ pub fn tool_definitions() -> Value {
                     "max_depth": { "type": "integer", "description": "Profundidade máxima. Padrão: 3. Limite: 10." }
                 }
             }
+        },
+        {
+            "name": "run_command",
+            "description": "Executa um comando de terminal Linux/Ubuntu (via bash) e retorna código de saída, saída padrão e erros. Use para compilar, dar chmod, rodar scripts e instalar dependências. O comando roda com as permissões do usuário do app.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "command": { "type": "string", "description": "Comando a executar no bash, por exemplo: cargo build --release." },
+                    "cwd": { "type": "string", "description": "Diretório de trabalho inicial, relativo à raiz. Padrão: \".\" (a raiz)." },
+                    "timeout_seconds": { "type": "integer", "description": "Tempo máximo em segundos. Padrão: 60. Limite: 300." }
+                },
+                "required": ["command"]
+            }
         }
     ])
 }
@@ -195,6 +210,7 @@ impl FileExplorer {
             "search_files" => self.search_files(args)?,
             "file_info" => self.file_info(args)?,
             "directory_tree" => self.directory_tree(args)?,
+            "run_command" => self.run_command(args)?,
             _ => return Err(format!("Ferramenta desconhecida: {}", name)),
         };
         let text = match data {
@@ -596,6 +612,102 @@ impl FileExplorer {
         Ok(obj)
     }
 
+    fn run_command(&self, args: &Value) -> Result<Value, String> {
+        let command = arg_str(args, "command")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .ok_or("O parâmetro \"command\" é obrigatório e deve ser texto.")?;
+        let cwd_input = arg_str(args, "cwd").unwrap_or(".");
+        let cwd = self.resolve_path(Some(cwd_input), true, "cwd")?;
+        let meta = fs::metadata(&cwd).map_err(|e| format!("Caminho não encontrado: {} ({})", cwd_input, e))?;
+        if !meta.is_dir() {
+            return Err(format!("Não é uma pasta: {}", cwd_input));
+        }
+        let timeout_secs = arg_i64(args, "timeout_seconds", 60).clamp(1, 300) as u64;
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let base = std::env::temp_dir().join(format!("mcpfile-cmd-{}-{}", std::process::id(), stamp));
+        let out_path = base.with_extension("out");
+        let err_path = base.with_extension("err");
+        let out_file = fs::File::create(&out_path).map_err(|e| format!("Falha ao criar saída temporária: {}", e))?;
+        let err_file = fs::File::create(&err_path).map_err(|e| format!("Falha ao criar saída temporária: {}", e))?;
+
+        let spawn_cmd = |program: &str, flag: &str| -> std::io::Result<std::process::Child> {
+            Command::new(program)
+                .arg(flag)
+                .arg(command)
+                .current_dir(&cwd)
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(out_file.try_clone()?))
+                .stderr(Stdio::from(err_file.try_clone()?))
+                .spawn()
+        };
+        #[cfg(windows)]
+        let mut child = match spawn_cmd("cmd", "/C") {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = fs::remove_file(&out_path);
+                let _ = fs::remove_file(&err_path);
+                return Err(format!("Falha ao executar comando: {}", e));
+            }
+        };
+        #[cfg(not(windows))]
+        let mut child = match spawn_cmd("bash", "-lc") {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => match spawn_cmd("sh", "-lc") {
+                Ok(c) => c,
+                Err(e2) => {
+                    let _ = fs::remove_file(&out_path);
+                    let _ = fs::remove_file(&err_path);
+                    return Err(format!("Falha ao executar comando: {}", e2));
+                }
+            },
+            Err(e) => {
+                let _ = fs::remove_file(&out_path);
+                let _ = fs::remove_file(&err_path);
+                return Err(format!("Falha ao executar comando: {}", e));
+            }
+        };
+
+        let start = Instant::now();
+        let mut timed_out = false;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) => {
+                    if start.elapsed() >= Duration::from_secs(timeout_secs) {
+                        let _ = child.kill();
+                        timed_out = true;
+                        break child.wait().ok();
+                    }
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+            }
+        };
+
+        let stdout = read_limited(&out_path, 256 * 1024);
+        let stderr = read_limited(&err_path, 256 * 1024);
+        let _ = fs::remove_file(&out_path);
+        let _ = fs::remove_file(&err_path);
+        Ok(json!({
+            "command": command,
+            "cwd": self.rel(&cwd),
+            "exit_code": status.and_then(|s| s.code()),
+            "timed_out": timed_out,
+            "timeout_seconds": timeout_secs,
+            "stdout": stdout,
+            "stderr": stderr
+        }))
+    }
+
     fn directory_tree(&self, args: &Value) -> Result<Value, String> {
         let input = arg_str(args, "path").unwrap_or(".");
         let base = self.resolve_path(Some(input), true, "path")?;
@@ -664,6 +776,21 @@ impl FileExplorer {
                 }
             }
         }
+    }
+}
+
+fn read_limited(path: &Path, max: usize) -> String {
+    match fs::read(path) {
+        Ok(bytes) => {
+            let truncated = bytes.len() > max;
+            let slice = if truncated { &bytes[..max] } else { &bytes[..] };
+            let mut text = String::from_utf8_lossy(slice).into_owned();
+            if truncated {
+                text.push_str("\n[saída truncada]");
+            }
+            text
+        }
+        Err(_) => String::new(),
     }
 }
 

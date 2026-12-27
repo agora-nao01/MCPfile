@@ -241,6 +241,15 @@ input[type="text"] {
   font-weight: 400;
 }
 
+.http-fields {
+  display: none;
+  gap: 12px;
+}
+
+.http-fields.visible {
+  display: grid;
+}
+
 .output-head {
   display: flex;
   align-items: center;

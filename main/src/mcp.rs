@@ -16,7 +16,7 @@ pub const SUPPORTED_PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11
 pub const LATEST_PROTOCOL: &str = SUPPORTED_PROTOCOLS[0];
 const MAX_BODY_BYTES: usize = 20 * 1024 * 1024;
 
-pub const INSTRUCTIONS: &str = "Explorador de arquivos genérico (MCPfile). Todos os caminhos são relativos à raiz configurada; caminhos absolutos dentro da raiz também funcionam. Use list_directory, directory_tree e search_files para explorar; read_file e write_file para ler e gravar; file_info para detalhes; create_directory, move_path, copy_path e delete_path para organizar.";
+pub const INSTRUCTIONS: &str = "Explorador de arquivos genérico (MCPfile). Todos os caminhos são relativos à raiz configurada; caminhos absolutos dentro da raiz também funcionam. Use list_directory, directory_tree e search_files para explorar; read_file e write_file para ler e gravar; file_info para detalhes; create_directory, move_path, copy_path e delete_path para organizar; run_command para compilar, dar chmod ou rodar comandos de terminal (bash/Linux) com o diretório de trabalho dentro da raiz.";
 
 pub type SharedExplorer = Arc<RwLock<FileExplorer>>;
 
@@ -179,7 +179,11 @@ impl Drop for HttpHandle {
     }
 }
 
-pub fn start_http(explorer: SharedExplorer, host: &str, port: u16) -> Result<HttpHandle, String> {
+/// Inicia o servidor HTTP. `token` é exigido em toda requisição (exceto o
+/// preflight OPTIONS) através do cabeçalho `Authorization: Bearer <token>`,
+/// para impedir que qualquer página aberta no navegador do usuário (ou outro
+/// processo local) chame as ferramentas de arquivo sem autorização.
+pub fn start_http(explorer: SharedExplorer, host: &str, port: u16, token: String) -> Result<HttpHandle, String> {
     let listener = TcpListener::bind((host, port))
         .map_err(|e| format!("Não foi possível abrir {}:{}: {}", host, port, e))?;
     let local = listener
@@ -190,6 +194,7 @@ pub fn start_http(explorer: SharedExplorer, host: &str, port: u16) -> Result<Htt
         .map_err(|e| format!("Falha ao configurar o servidor: {}", e))?;
     let stop = Arc::new(AtomicBool::new(false));
     let stop_flag = stop.clone();
+    let token = Arc::new(token);
     let join = thread::spawn(move || loop {
         if stop_flag.load(Ordering::SeqCst) {
             break;
@@ -197,8 +202,9 @@ pub fn start_http(explorer: SharedExplorer, host: &str, port: u16) -> Result<Htt
         match listener.accept() {
             Ok((stream, _)) => {
                 let exp = explorer.clone();
+                let tok = token.clone();
                 thread::spawn(move || {
-                    let _ = handle_connection(stream, exp);
+                    let _ = handle_connection(stream, exp, tok);
                 });
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -221,6 +227,7 @@ fn status_text(status: u16) -> &'static str {
         202 => "Accepted",
         204 => "No Content",
         400 => "Bad Request",
+        401 => "Unauthorized",
         404 => "Not Found",
         405 => "Method Not Allowed",
         413 => "Payload Too Large",
@@ -244,7 +251,7 @@ fn respond(stream: &mut TcpStream, status: u16, body: &str, extra: &[(&str, &str
     let _ = stream.flush();
 }
 
-fn handle_connection(mut stream: TcpStream, explorer: SharedExplorer) -> Result<(), String> {
+fn handle_connection(mut stream: TcpStream, explorer: SharedExplorer, token: Arc<String>) -> Result<(), String> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let mut raw: Vec<u8> = Vec::new();
     let mut buf = [0u8; 4096];
@@ -268,10 +275,14 @@ fn handle_connection(mut stream: TcpStream, explorer: SharedExplorer) -> Result<
     let method = parts.next().unwrap_or("").to_string();
     let target = parts.next().unwrap_or("/").to_string();
     let mut content_length: usize = 0;
+    let mut authorization: Option<String> = None;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             if k.trim().eq_ignore_ascii_case("content-length") {
                 content_length = v.trim().parse::<usize>().unwrap_or(0);
+            }
+            if k.trim().eq_ignore_ascii_case("authorization") {
+                authorization = Some(v.trim().to_string());
             }
         }
     }
@@ -304,6 +315,24 @@ fn handle_connection(mut stream: TcpStream, explorer: SharedExplorer) -> Result<
                 ),
                 ("Access-Control-Max-Age", "86400"),
             ],
+        );
+        return Ok(());
+    }
+
+    // Toda requisição real (fora o preflight acima) precisa do token.
+    // Isso impede que qualquer página aberta no navegador, ou outro processo
+    // local sem o segredo, chame as ferramentas de arquivo por este servidor.
+    let expected = format!("Bearer {}", token.as_str());
+    let authorized = authorization
+        .as_deref()
+        .map(|h| constant_time_eq(h.as_bytes(), expected.as_bytes()))
+        .unwrap_or(false);
+    if !authorized {
+        respond(
+            &mut stream,
+            401,
+            &json!({ "error": "Não autorizado. Envie o cabeçalho \"Authorization: Bearer <token>\"." }).to_string(),
+            &[("WWW-Authenticate", "Bearer")],
         );
         return Ok(());
     }
@@ -410,4 +439,17 @@ fn handle_connection(mut stream: TcpStream, explorer: SharedExplorer) -> Result<
 
 fn find_header_end(data: &[u8]) -> Option<usize> {
     data.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+/// Compara dois buffers em tempo constante (independente do conteúdo), para
+/// não vazar o token aos poucos por diferença de tempo de resposta.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }

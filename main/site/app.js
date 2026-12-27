@@ -30,16 +30,50 @@ const OS_INFO = {
 const osSelect = document.getElementById('os');
 const formatSelect = document.getElementById('format');
 const rootInput = document.getElementById('root');
+const urlInput = document.getElementById('url');
+const tokenInput = document.getElementById('token');
 const output = document.getElementById('output');
 const where = document.getElementById('where');
 const claudeCode = document.getElementById('claude-code');
 const copyButton = document.getElementById('copy');
+const rootField = document.getElementById('root-field');
+const httpFields = document.getElementById('http-fields');
 
-function buildConfig(osKey, format, rootPath) {
+function isHttp(format) {
+  return format === 'http' || format === 'http-vscode';
+}
+
+function isVscode(format) {
+  return format === 'vscode' || format === 'http-vscode';
+}
+
+function endpointFromUrl(rawUrl) {
+  const base = rawUrl.trim().replace(/\/+$/, '');
+  if (base === '') {
+    return 'https://SEU-ENDERECO.trycloudflare.com/mcp';
+  }
+  return base.endsWith('/mcp') ? base : `${base}/mcp`;
+}
+
+function buildConfig(osKey, format, rootPath, rawUrl, rawToken) {
   const info = OS_INFO[osKey];
+  const vscode = isVscode(format);
+  if (isHttp(format)) {
+    const entry = {
+      type: 'http',
+      url: endpointFromUrl(rawUrl),
+    };
+    const token = rawToken.trim();
+    if (token !== '') {
+      entry.headers = { Authorization: `Bearer ${token}` };
+    }
+    return vscode
+      ? { servers: { mcpfile: entry } }
+      : { mcpServers: { mcpfile: entry } };
+  }
   const root = rootPath.trim() === '' ? info.root : rootPath.trim();
   const args = ['--stdio', '--root', root];
-  if (format === 'vscode') {
+  if (vscode) {
     return {
       servers: {
         mcpfile: {
@@ -64,19 +98,58 @@ function update() {
   const osKey = osSelect.value;
   const format = formatSelect.value;
   const info = OS_INFO[osKey];
+  const http = isHttp(format);
   const root = rootInput.value.trim() === '' ? info.root : rootInput.value.trim();
+  const rawUrl = urlInput.value.trim();
+  const rawToken = tokenInput.value.trim();
 
-  output.textContent = JSON.stringify(buildConfig(osKey, format, root), null, 2);
-  where.textContent = info.where;
-  claudeCode.textContent = `claude mcp add mcpfile -- "${info.command}" --stdio --root "${root}"`;
+  if (rootField) rootField.style.display = http ? 'none' : '';
+  if (httpFields) httpFields.classList.toggle('visible', http);
+
+  output.textContent = JSON.stringify(
+    buildConfig(osKey, format, root, rawUrl, rawToken),
+    null,
+    2,
+  );
+  where.textContent = http
+    ? 'Para clientes que aceitam MCP por HTTP (ChatGPT, Claude e outros). O servidor precisa estar ligado; o cabeçalho Authorization vai junto no JSON. A IA só acessa a pasta raiz do app.'
+    : info.where;
+
+  if (http) {
+    const endpoint = endpointFromUrl(rawUrl);
+    const headerPart = rawToken === '' ? '' : ` --header "Authorization: Bearer ${rawToken}"`;
+    claudeCode.textContent = `claude mcp add --transport http mcpfile "${endpoint}"${headerPart}`;
+  } else {
+    claudeCode.textContent = `claude mcp add mcpfile -- "${info.command}" --stdio --root "${root}"`;
+  }
+}
+
+function applyPrefillFromHash() {
+  const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+  if (!params.has('url')) {
+    return;
+  }
+  urlInput.value = params.get('url') || '';
+  tokenInput.value = params.get('token') || '';
+  const fmt = params.get('format');
+  formatSelect.value = fmt === 'http-vscode' ? 'http-vscode' : 'http';
+  if (params.get('os') && OS_INFO[params.get('os')]) {
+    osSelect.value = params.get('os');
+  }
+  update();
 }
 
 osSelect.addEventListener('change', () => {
-  rootInput.value = OS_INFO[osSelect.value].root;
+  if (!isHttp(formatSelect.value)) {
+    rootInput.value = OS_INFO[osSelect.value].root;
+  }
   update();
 });
 formatSelect.addEventListener('change', update);
 rootInput.addEventListener('input', update);
+urlInput.addEventListener('input', update);
+tokenInput.addEventListener('input', update);
+window.addEventListener('hashchange', applyPrefillFromHash);
 
 copyButton.addEventListener('click', async () => {
   const text = output.textContent;
@@ -96,4 +169,5 @@ copyButton.addEventListener('click', async () => {
   }, 1800);
 });
 
+applyPrefillFromHash();
 update();

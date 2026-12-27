@@ -1,10 +1,11 @@
 mod explorer;
 mod gui;
 mod mcp;
+mod tunnel;
 
 use explorer::{FileExplorer, TOOL_NAMES};
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const USAGE: &str = "MCPfile - explorador de arquivos com MCP (Model Context Protocol)
 
@@ -21,13 +22,17 @@ Modos:
 Opções:
   --root <pasta>     Pasta raiz acessível pelas ferramentas. Padrão: variável MCP_FILE_ROOT ou a pasta atual.
   --host <endereço>  Endereço do modo HTTP. Padrão: 127.0.0.1.
+  --token <token>    Token exigido no cabeçalho \"Authorization: Bearer <token>\" do modo HTTP.
+                      Padrão: variável MCP_FILE_TOKEN ou um token gerado automaticamente (impresso no console).
+  --tunnel           Com --http, inicia o cloudflared automaticamente e mostra a URL pública HTTPS.
   --help, -h         Mostra esta ajuda.
   --version, -v      Mostra a versão.
 
 Exemplos:
   mcpfile
   mcpfile --stdio --root /home/usuario/Documentos
-  mcpfile --http 8080 --root /home/usuario/Documentos
+  mcpfile --http 8080 --root /home/usuario/Documentos --token minha-chave-secreta
+  mcpfile --http 8080 --root /home/usuario/Documentos --tunnel
 ";
 
 fn main() {
@@ -37,6 +42,8 @@ fn main() {
     let mut http = false;
     let mut port: u16 = 8080;
     let mut host = "127.0.0.1".to_string();
+    let mut token: Option<String> = None;
+    let mut tunnel = false;
 
     let mut i = 0;
     while i < argv.len() {
@@ -66,6 +73,11 @@ fn main() {
                     host = h.clone();
                 }
             }
+            "--token" => {
+                i += 1;
+                token = argv.get(i).cloned();
+            }
+            "--tunnel" => tunnel = true,
             "--help" | "-h" => {
                 print!("{}", USAGE);
                 return;
@@ -101,7 +113,21 @@ fn main() {
         if stdio {
             mcp::run_stdio(shared);
         }
-        match mcp::start_http(shared, &host, port) {
+        let token_val = token
+            .clone()
+            .or_else(|| std::env::var("MCP_FILE_TOKEN").ok())
+            .unwrap_or_else(|| {
+                let t = generate_token();
+                eprintln!("[mcpfile] Nenhum --token/MCP_FILE_TOKEN informado. Token gerado para esta sessão:");
+                eprintln!("[mcpfile]   {}", t);
+                eprintln!(
+                    "[mcpfile] Toda requisição ao servidor HTTP precisa do cabeçalho: Authorization: Bearer {}",
+                    t
+                );
+                t
+            });
+        let token_for_log = token_val.clone();
+        match mcp::start_http(shared, &host, port, token_val) {
             Ok(handle) => {
                 let url = handle.url.clone();
                 eprintln!("[mcpfile] Servidor HTTP em {}", url);
@@ -110,6 +136,29 @@ fn main() {
                     root_text,
                     TOOL_NAMES.len()
                 );
+                let _tunnel = if tunnel {
+                    let t = match tunnel::TunnelHandle::start(handle.port) {
+                        Ok(t) => t,
+                        Err(e) => {
+                            eprintln!("[mcpfile] {}", e);
+                            std::process::exit(1);
+                        }
+                    };
+                    match t.wait_ready(Duration::from_secs(40)) {
+                        Ok(public_base) => {
+                            let public_mcp = format!("{}/mcp", public_base.trim_end_matches('/'));
+                            eprintln!("[mcpfile] Túnel público pronto: {}", public_mcp);
+                            eprintln!("[mcpfile] Cabeçalho: Authorization: Bearer {}", token_for_log);
+                        }
+                        Err(e) => {
+                            eprintln!("[mcpfile] {}", e);
+                            std::process::exit(1);
+                        }
+                    }
+                    Some(t)
+                } else {
+                    None
+                };
                 loop {
                     std::thread::sleep(Duration::from_secs(3600));
                 }
@@ -145,4 +194,30 @@ fn main() {
         eprintln!("[mcpfile] Falha ao abrir a interface: {}", e);
         std::process::exit(1);
     }
+}
+
+/// Gera um token aleatório de 64 caracteres hexadecimais sem depender de
+/// nenhuma crate externa, misturando tempo de alta resolução, PID e o
+/// endereço de uma variável local (ambos variam a cada execução).
+/// `pub(crate)` porque a aba MCP da interface gráfica (gui.rs) também
+/// precisa gerar um token ao ligar o servidor HTTP por lá.
+pub(crate) fn generate_token() -> String {
+    let mut state: u64 = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x9E3779B97F4A7C15);
+    state ^= (std::process::id() as u64).wrapping_mul(0x2545F4914F6CDD1D);
+    let stack_marker = &state as *const u64 as u64;
+    state ^= stack_marker.rotate_left(17);
+
+    let mut out = String::with_capacity(64);
+    for _ in 0..4 {
+        // xorshift64*
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let word = state.wrapping_mul(0x2545F4914F6CDD1D);
+        out.push_str(&format!("{:016x}", word));
+    }
+    out
 }

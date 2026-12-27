@@ -16,7 +16,8 @@
       <h1>MCPfile</h1>
       <p class="lead">
         Um explorador de arquivos normal, com janela, pastas e busca. E com MCP dentro: uma aba
-        <strong>MCP</strong> configura a pasta da IA, liga o servidor e gera o JSON para o cliente.
+        <strong>MCP</strong> configura a pasta da IA, liga o servidor, abre o túnel Cloudflare sozinha,
+        gera o JSON com URL e token e ainda dá à IA um terminal bash para compilar e usar chmod.
         Feito em Rust.
       </p>
       <div class="actions">
@@ -32,8 +33,13 @@
         <ul>
           <li><strong>Interface (padrão)</strong>: abre a janela do explorador de arquivos com a aba MCP.</li>
           <li><strong>Servidor MCP stdio</strong> (<code>--stdio</code>): o cliente MCP inicia o processo e troca mensagens JSON pelo terminal.</li>
-          <li><strong>Servidor MCP Streamable HTTP</strong> (<code>--http 8080</code>): atende em <code>POST /mcp</code>, por exemplo em <code>http://127.0.0.1:8080/mcp</code>.</li>
+          <li><strong>Servidor MCP Streamable HTTP</strong> (<code>--http 8080</code>): atende em <code>POST /mcp</code>, por exemplo em <code>http://127.0.0.1:8080/mcp</code>. Exige o cabeçalho <code>Authorization: Bearer &lt;token&gt;</code>.</li>
         </ul>
+        <p>
+          Com <code>--tunnel</code> (ou o botão "Iniciar servidor + túnel" na janela), o app inicia o
+          <code>cloudflared</code> sozinho, descobre a URL pública <code>https://...trycloudflare.com</code> e
+          já monta a configuração HTTP pronta para o cliente. Não é preciso abrir outro terminal.
+        </p>
         <p>
           Toda operação do MCP fica presa à pasta raiz: caminhos que tentam sair dela, inclusive por links
           simbólicos, são recusados.
@@ -55,9 +61,11 @@
           <article class="card">
             <h3>MCP</h3>
             <p>
-              Troca a pasta raiz, inicia e para o servidor HTTP, gera o JSON de configuração (formato
-              <code>mcpServers</code> ou <code>servers</code> do VS Code) e o comando do Claude Code. Um botão
-              copia tudo.
+              Troca a pasta raiz, gera um token automaticamente, inicia e para o servidor HTTP, abre e para o
+              túnel Cloudflare sem sair do app, mostra a URL pública e gera os JSONs de configuração (stdio e
+              HTTP, formatos <code>mcpServers</code> e <code>servers</code> do VS Code) com o token já
+              preenchido. Também gera o comando do Claude Code e um link que abre este site já preenchido
+              com a URL pública e o token.
             </p>
           </article>
         </div>
@@ -110,6 +118,7 @@
             <tr><td><code>move_path</code></td><td>Move ou renomeia um arquivo ou pasta.</td></tr>
             <tr><td><code>copy_path</code></td><td>Copia um arquivo ou pasta.</td></tr>
             <tr><td><code>delete_path</code></td><td>Exclui arquivo, link ou pasta.</td></tr>
+            <tr><td><code>run_command</code></td><td>Executa um comando de terminal Linux/Ubuntu (bash) com o diretório inicial dentro da raiz. Serve para compilar, dar <code>chmod</code>, rodar scripts e instalar dependências. Retorna código de saída, saída padrão e erros.</td></tr>
           </tbody>
         </table>
       </section>
@@ -124,15 +133,16 @@ bash main/build.sh
         <p>
           Para rodar só o servidor MCP:
           <code>./main/dist/mcpfile --stdio --root /caminho/da/pasta</code> ou
-          <code>./main/dist/mcpfile --http 8080 --root /caminho/da/pasta</code>.
+          <code>./main/dist/mcpfile --http 8080 --root /caminho/da/pasta --tunnel</code>.
         </p>
       </section>
 
       <section id="config">
         <h2>Gerar configuração</h2>
         <p>
-          A aba MCP do app já gera este JSON com o caminho certo. Se preferir, gere aqui: escolha o sistema, o
-          formato do cliente e a pasta raiz. Copie o JSON e cole no arquivo do cliente.
+          A aba MCP do app já gera este JSON com o caminho, a URL e o token certos, e tem um botão que abre
+          esta página já preenchida. Se preferir, gere aqui: escolha o sistema, o formato do cliente e a pasta
+          raiz (ou, para HTTP, cole a URL pública e o token). O JSON é atualizado automaticamente a cada mudança.
         </p>
         <div class="generator">
           <label>
@@ -149,12 +159,24 @@ bash main/build.sh
             <select id="format">
               <option value="standard">Padrão (mcpServers) - Claude Desktop, Cursor, Windsurf, Cline, Gemini CLI</option>
               <option value="vscode">VS Code (servers) - GitHub Copilot</option>
+              <option value="http">HTTP público (mcpServers) - ChatGPT e clientes remotos</option>
+              <option value="http-vscode">HTTP público (VS Code / servers)</option>
             </select>
           </label>
-          <label>
+          <label id="root-field">
             Pasta raiz que a IA pode acessar
             <input id="root" type="text" spellcheck="false" />
           </label>
+          <div id="http-fields" class="http-fields">
+            <label>
+              URL pública do túnel (o app mostra ao iniciar o servidor + túnel)
+              <input id="url" type="text" spellcheck="false" placeholder="https://algo.trycloudflare.com" />
+            </label>
+            <label>
+              Token do servidor HTTP (Authorization: Bearer)
+              <input id="token" type="text" spellcheck="false" placeholder="token gerado na aba MCP" />
+            </label>
+          </div>
           <div class="output-head">
             <span>Arquivo de configuração</span>
             <button id="copy" class="btn small" type="button">Copiar</button>
@@ -205,9 +227,10 @@ bash main/build.sh
             <h3>ChatGPT</h3>
             <p>
               Conectores do ChatGPT usam um endereço HTTPS público, não um comando local. Na aba MCP do app,
-              inicie o servidor HTTP e abra um túnel HTTPS para a porta, por exemplo com
-              <code>cloudflared tunnel --url http://127.0.0.1:8080</code>. Use a URL
-              <code>https://SEU-ENDERECO/mcp</code> no conector. Leia a tela "Segurança" antes.
+              clique em "Iniciar servidor + túnel": o app inicia o <code>cloudflared</code> sozinho e mostra a
+              URL <code>https://...trycloudflare.com/mcp</code>. Use essa URL no conector e configure o cabeçalho
+              <code>Authorization: Bearer &lt;token&gt;</code> (o app gera o token e o JSON HTTP prontos). Leia a
+              seção "Segurança" antes.
             </p>
           </article>
         </div>
@@ -215,13 +238,17 @@ bash main/build.sh
 
       <section>
         <h2>Modo HTTP</h2>
-        <pre><code>./main/dist/mcpfile --http 8080 --root /caminho/da/pasta</code></pre>
+        <pre><code>./main/dist/mcpfile --http 8080 --root /caminho/da/pasta --token minha-chave-secreta
+./main/dist/mcpfile --http 8080 --root /caminho/da/pasta --tunnel</code></pre>
         <p>
           O ponto de entrada MCP fica em <code>http://127.0.0.1:8080/mcp</code>. O endereço padrão escuta só
-          na própria máquina. Use <code>--host 0.0.0.0</code> apenas em rede confiável. Na interface, o botão
-          "Iniciar servidor" da aba MCP faz o mesmo.
+          na própria máquina. Use <code>--host 0.0.0.0</code> apenas em rede confiável. Sem <code>--token</code>
+          nem a variável <code>MCP_FILE_TOKEN</code>, o app gera um token e mostra no console. Com
+          <code>--tunnel</code>, ele inicia o <code>cloudflared</code> e imprime a URL pública. Na interface, o
+          botão "Iniciar servidor + túnel" da aba MCP faz o mesmo.
         </p>
-        <p>Para ver o estado do servidor, abra <code>http://127.0.0.1:8080/</code>.</p>
+        <pre><code>curl http://127.0.0.1:8080/ -H "Authorization: Bearer SEU_TOKEN"</code></pre>
+        <p>Para ver o estado do servidor, use o endereço acima com o cabeçalho do token.</p>
       </section>
 
       <section>
@@ -229,7 +256,8 @@ bash main/build.sh
         <ul>
           <li>O servidor só aceita caminhos dentro da pasta raiz informada em <code>--root</code> ou na aba MCP.</li>
           <li>Links simbólicos que apontam para fora da raiz são recusados.</li>
-          <li>O modo HTTP não tem senha. Não publique o servidor na internet sem uma camada de acesso.</li>
+          <li>O modo HTTP exige <code>Authorization: Bearer &lt;token&gt;</code> em toda requisição (menos o OPTIONS). O túnel público também exige o token. Guarde o token como uma senha.</li>
+          <li><code>run_command</code> executa comandos bash com as permissões do seu usuário e pode acessar arquivos fora da raiz (por exemplo, para compilar ou dar chmod). Use só com clientes MCP de confiança.</li>
           <li>Use uma raiz com os arquivos que a IA pode ler e alterar. Evite a pasta pessoal inteira.</li>
         </ul>
       </section>

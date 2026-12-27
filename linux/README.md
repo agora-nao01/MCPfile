@@ -21,7 +21,14 @@ bash linux/start.sh --stdio --root "$HOME"
 bash linux/start.sh --http 8080 --root "$HOME"
 ```
 
-O modo HTTP atende em `http://127.0.0.1:8080/mcp`.
+O modo HTTP atende em `http://127.0.0.1:8080/mcp`. Toda requisição nesse modo (exceto o preflight
+`OPTIONS`) precisa do cabeçalho `Authorization: Bearer <token>`. Se você não passar `--token` nem
+definir `MCP_FILE_TOKEN`, um token é gerado a cada execução e impresso no console — copie-o de lá.
+Para um token fixo:
+
+```bash
+bash linux/start.sh --http 8080 --root "$HOME" --token "minha-chave-secreta"
+```
 
 ## Ligar em uma IA (stdio)
 
@@ -34,3 +41,19 @@ Use `linux/mcp-config.json` como modelo e troque os caminhos.
 - Gemini CLI: `~/.gemini/settings.json`
 
 Na interface, a aba MCP gera esse JSON com o caminho do executável já preenchido. Depois de salvar, reinicie o cliente.
+
+O modo stdio não precisa de token: o próprio cliente inicia o processo e fala com ele por stdin/stdout.
+
+## Túnel público automático (Cloudflare)
+
+Com o `cloudflared` instalado, um comando sobe o servidor HTTP e o túnel juntos e mostra a URL pública:
+
+```bash
+bash linux/start.sh --http 8080 --root "$HOME" --tunnel
+```
+
+Na interface, o botão "Iniciar servidor + túnel" da aba MCP faz o mesmo. O túnel também exige o token.
+
+## Terminal para a IA
+
+O MCP tem a ferramenta `run_command`, que executa comandos bash (Linux/Ubuntu) com o diretório inicial dentro da raiz. Use para compilar, dar `chmod` ou rodar scripts diretamente pelo HTTP.

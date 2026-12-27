@@ -6,8 +6,9 @@ Esta pasta tem o código Rust do MCPfile, o build e o site publicado no GitHub P
 | --- | --- |
 | `Cargo.toml` | Dependências: `eframe`/`egui` (janela) e `serde_json`. |
 | `src/main.rs` | Modos: interface gráfica (padrão), `--stdio` e `--http [porta]`. |
-| `src/explorer.rs` | As 10 ferramentas do explorador e a trava da pasta raiz. |
-| `src/mcp.rs` | Protocolo MCP: JSON-RPC, stdio e Streamable HTTP (`POST /mcp`). |
+| `src/explorer.rs` | As 11 ferramentas (arquivos + `run_command` bash) e a trava da pasta raiz. |
+| `src/mcp.rs` | Protocolo MCP: JSON-RPC, stdio e Streamable HTTP (`POST /mcp` com token). |
+| `src/tunnel.rs` | Inicia o `cloudflared` sozinho e descobre a URL pública `trycloudflare.com`. |
 | `src/gui.rs` | Janela do explorador de arquivos e aba "MCP". |
 | `build.sh` | Compila em modo release e copia o binário para `dist/mcpfile`. |
 | `mcp-config.json` | Modelo de configuração para clientes MCP. |
@@ -36,13 +37,17 @@ Opções:
 - `--stdio`: transporte stdio (JSON por linha na entrada e na saída).
 - `--http [porta]`: transporte Streamable HTTP em `POST /mcp`. Padrão: porta 8080.
 - `--host <endereço>`: endereço do modo HTTP. Padrão: `127.0.0.1`.
+- `--token <token>`: token exigido em toda requisição do modo HTTP (ver abaixo). Padrão: variável `MCP_FILE_TOKEN` ou um token gerado automaticamente a cada execução (impresso no console).
+- `--tunnel`: com `--http`, inicia o `cloudflared` automaticamente, imprime a URL pública `https://...trycloudflare.com/mcp` e o cabeçalho do token. Precisa do `cloudflared` instalado no PATH.
 
 ## Aba MCP da interface
 
 - Mostra e troca a pasta raiz (a IA só acessa essa pasta).
-- Liga e desliga o servidor HTTP em `http://127.0.0.1:PORTA/mcp`.
-- Gera o JSON de configuração (formato `mcpServers` ou `servers` do VS Code) e o comando do Claude Code.
-- A configuração aponta para o próprio executável com `--stdio --root <raiz>`.
+- Gera e mostra o token (ou permite digitar/gerar outro) e liga e desliga o servidor HTTP em `http://127.0.0.1:PORTA/mcp`.
+- Tem o botão "Iniciar servidor + túnel": sobe o HTTP, inicia o `cloudflared`, lê a URL pública e mostra o endereço `https://...trycloudflare.com/mcp` e "Parar túnel".
+- Gera o JSON de configuração stdio (formato `mcpServers` ou `servers` do VS Code) e o comando do Claude Code.
+- Gera também o JSON HTTP (URL pública + `Authorization: Bearer <token>`) e um link para abrir o site já preenchido com essa URL e o token.
+- A configuração stdio aponta para o próprio executável com `--stdio --root <raiz>`.
 
 ## Protocolo
 
@@ -50,3 +55,33 @@ Opções:
 - Versões aceitas: `2025-06-18`, `2025-03-26`, `2024-11-05`.
 - Capacidade: `tools` (lista fixa, sem notificações).
 - Sem sessão e sem SSE: cada requisição HTTP é independente.
+
+## Segurança do modo HTTP
+
+O transporte `--stdio` não precisa de token: o próprio cliente MCP inicia o processo e fala com ele
+por stdin/stdout, então só quem já pode rodar o binário tem acesso.
+
+Já o transporte `--http` abre uma porta TCP. Sem autenticação, qualquer processo local — inclusive
+uma aba do navegador rodando JavaScript contra `http://127.0.0.1:PORTA/mcp` — poderia ler, escrever
+ou apagar arquivos dentro da raiz configurada. Por isso toda requisição HTTP (exceto o preflight
+`OPTIONS`) agora exige o cabeçalho:
+
+```
+Authorization: Bearer <token>
+```
+
+O token vem de `--token`, da variável `MCP_FILE_TOKEN` ou, se nenhum dos dois for informado, de um
+valor gerado automaticamente e impresso no console a cada vez que o servidor HTTP sobe. Guarde esse
+token com o mesmo cuidado de uma senha e configure-o no cliente MCP (ou gere um fixo com `--token`
+se precisar que ele não mude a cada reinício).
+
+## Ferramenta de terminal (`run_command`)
+
+Além das 10 ferramentas de arquivo, o MCP expõe `run_command`:
+
+- `command` (obrigatório): comando passado ao `bash -lc` (no Windows, `cmd /C`).
+- `cwd` (opcional): diretório inicial, relativo à raiz (padrão `.`).
+- `timeout_seconds` (opcional): padrão 60, máximo 300; ao estourar, o processo é encerrado e a resposta traz `timed_out: true`.
+- Resposta: `exit_code`, `timed_out`, `stdout` e `stderr` (até 256 KB cada).
+
+Serve para a IA compilar, dar `chmod`, rodar scripts e instalar dependências pelo HTTP ou stdio. O diretório inicial fica preso à raiz, mas o comando roda com as permissões do seu usuário e pode acessar arquivos fora dela. Use só com clientes MCP de confiança.
