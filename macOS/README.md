@@ -2,28 +2,29 @@
 
 ## Requisitos
 
-- Node.js 18 ou mais novo (`node -v`). Instale com `brew install node` ou pelo site nodejs.org.
+- Rust (https://rustup.rs) para compilar, ou o binário já compilado `main/dist/mcpfile`.
 
-## Testar
-
-```bash
-chmod +x macOS/start.command
-bash macOS/start.command --root "$HOME"
-```
-
-O servidor fala MCP por stdio. Ele fica em espera até o cliente MCP enviar mensagens.
-
-## Modo HTTP (rede local)
+## Compilar e abrir a interface
 
 ```bash
-bash macOS/start.command --root "$HOME" --http 8080
+bash main/build.sh
+bash macOS/start.command
 ```
 
-O ponto de entrada fica em `http://127.0.0.1:8080/mcp`.
+A janela abre com o explorador de arquivos. A aba **MCP** configura a raiz, o servidor HTTP e o JSON para as IAs.
+
+## Servidor MCP (sem interface)
+
+```bash
+bash macOS/start.command --stdio --root "$HOME"
+bash macOS/start.command --http 8080 --root "$HOME"
+```
+
+O modo HTTP atende em `http://127.0.0.1:8080/mcp`.
 
 ## Ligar em uma IA (stdio)
 
-Use o arquivo `macOS/mcp-config.json` como modelo. Troque `/caminho/para/MCPfile` e `/Users/SEU_USUARIO`.
+Use `macOS/mcp-config.json` como modelo e troque os caminhos.
 
 - Claude Desktop: `~/Library/Application Support/Claude/claude_desktop_config.json`
 - Cursor: `~/.cursor/mcp.json`
@@ -31,4 +32,4 @@ Use o arquivo `macOS/mcp-config.json` como modelo. Troque `/caminho/para/MCPfile
 - Cline: opção "MCP Servers" nas configurações da extensão
 - Gemini CLI: `~/.gemini/settings.json`
 
-Depois de salvar, reinicie o cliente.
+Na interface, a aba MCP gera esse JSON com o caminho do executável já preenchido. Depois de salvar, reinicie o cliente.

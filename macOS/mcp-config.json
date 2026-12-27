@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "mcpfile": {
-      "command": "bash",
-      "args": ["/caminho/para/MCPfile/macOS/start.command", "--root", "/Users/SEU_USUARIO"]
+      "command": "/caminho/para/MCPfile/main/dist/mcpfile",
+      "args": ["--stdio", "--root", "/Users/SEU_USUARIO"]
     }
   }
 }

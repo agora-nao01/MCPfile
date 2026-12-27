@@ -1,0 +1,20 @@
+[package]
+name = "mcpfile"
+version = "1.0.0"
+edition = "2021"
+description = "Explorador de arquivos com MCP (Model Context Protocol)."
+license = "MIT"
+
+[[bin]]
+name = "mcpfile"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.33.3", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
+egui_extras = "0.33.3"
+serde_json = "1.0"
+dirs = "5.0"
+
+[profile.release]
+opt-level = 2
+strip = true

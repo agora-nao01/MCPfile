@@ -3,34 +3,26 @@
 const OS_INFO = {
   linux: {
     label: 'Linux',
-    command: 'bash',
-    launcher: '/caminho/para/MCPfile/linux/start.sh',
+    command: '/caminho/para/MCPfile/main/dist/mcpfile',
     root: '/home/usuario',
-    claudeCode: 'claude mcp add mcpfile -- bash /caminho/para/MCPfile/linux/start.sh --root /home/usuario',
     where: 'Cole em ~/.config/Claude/claude_desktop_config.json, ~/.cursor/mcp.json, ~/.codeium/windsurf/mcp_config.json ou ~/.gemini/settings.json.',
   },
   windows: {
     label: 'Windows',
-    command: 'cmd',
-    launcher: 'C:\\caminho\\para\\MCPfile\\windows\\start.cmd',
+    command: 'C:\\caminho\\para\\MCPfile\\main\\dist\\mcpfile.exe',
     root: 'C:\\Users\\SeuUsuario',
-    claudeCode: 'claude mcp add mcpfile -- cmd /c C:\\caminho\\para\\MCPfile\\windows\\start.cmd --root C:\\Users\\SeuUsuario',
     where: 'Cole em %APPDATA%\\Claude\\claude_desktop_config.json, %USERPROFILE%\\.cursor\\mcp.json, %USERPROFILE%\\.codeium\\windsurf\\mcp_config.json ou %USERPROFILE%\\.gemini\\settings.json.',
   },
   macos: {
     label: 'macOS',
-    command: 'bash',
-    launcher: '/caminho/para/MCPfile/macOS/start.command',
+    command: '/caminho/para/MCPfile/main/dist/mcpfile',
     root: '/Users/usuario',
-    claudeCode: 'claude mcp add mcpfile -- bash /caminho/para/MCPfile/macOS/start.command --root /Users/usuario',
     where: 'Cole em ~/Library/Application Support/Claude/claude_desktop_config.json, ~/.cursor/mcp.json, ~/.codeium/windsurf/mcp_config.json ou ~/.gemini/settings.json.',
   },
   android: {
     label: 'Android (Termux)',
-    command: 'bash',
-    launcher: '/data/data/com.termux/files/home/MCPfile/android/start.sh',
+    command: '/data/data/com.termux/files/home/MCPfile/main/dist/mcpfile',
     root: '/storage/emulated/0',
-    claudeCode: 'claude mcp add mcpfile -- bash /data/data/com.termux/files/home/MCPfile/android/start.sh --root /storage/emulated/0',
     where: 'Cole no arquivo de configuração MCP do seu cliente. No Termux, o caminho do projeto costuma ser /data/data/com.termux/files/home/MCPfile.',
   },
 };
@@ -43,16 +35,10 @@ const where = document.getElementById('where');
 const claudeCode = document.getElementById('claude-code');
 const copyButton = document.getElementById('copy');
 
-function buildArgs(osKey, rootPath) {
-  const info = OS_INFO[osKey];
-  const root = rootPath.trim() === '' ? info.root : rootPath.trim();
-  if (osKey === 'windows') return ['/c', info.launcher, '--root', root];
-  return [info.launcher, '--root', root];
-}
-
 function buildConfig(osKey, format, rootPath) {
   const info = OS_INFO[osKey];
-  const args = buildArgs(osKey, rootPath);
+  const root = rootPath.trim() === '' ? info.root : rootPath.trim();
+  const args = ['--stdio', '--root', root];
   if (format === 'vscode') {
     return {
       servers: {
@@ -78,15 +64,11 @@ function update() {
   const osKey = osSelect.value;
   const format = formatSelect.value;
   const info = OS_INFO[osKey];
+  const root = rootInput.value.trim() === '' ? info.root : rootInput.value.trim();
 
-  if (rootInput.value.trim() === '') {
-    rootInput.value = info.root;
-  }
-
-  const config = buildConfig(osKey, format, rootInput.value);
-  output.textContent = JSON.stringify(config, null, 2);
+  output.textContent = JSON.stringify(buildConfig(osKey, format, root), null, 2);
   where.textContent = info.where;
-  claudeCode.textContent = info.claudeCode;
+  claudeCode.textContent = `claude mcp add mcpfile -- "${info.command}" --stdio --root "${root}"`;
 }
 
 osSelect.addEventListener('change', () => {

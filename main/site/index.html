@@ -6,7 +6,7 @@
     <title>MCPfile - Explorador de arquivos com MCP para as IAs mais usadas</title>
     <meta
       name="description"
-      content="Explorador de arquivos genérico com MCP (Model Context Protocol). Funciona em Linux, Windows, Android e macOS. Configuração para Claude, ChatGPT, Gemini, Cursor, VS Code Copilot, Windsurf e Cline."
+      content="Explorador de arquivos de desktop com MCP (Model Context Protocol). Feito em Rust. Tem janela, aba MCP e funciona em Linux, Windows, Android e macOS. Configuração para Claude, ChatGPT, Gemini, Cursor, VS Code Copilot, Windsurf e Cline."
     />
     <link rel="stylesheet" href="style.css" />
   </head>
@@ -15,8 +15,9 @@
       <p class="tag">Model Context Protocol</p>
       <h1>MCPfile</h1>
       <p class="lead">
-        Um explorador de arquivos genérico com MCP. Uma pasta raiz, dez ferramentas e o mesmo servidor
-        em Linux, Windows, Android e macOS.
+        Um explorador de arquivos normal, com janela, pastas e busca. E com MCP dentro: uma aba
+        <strong>MCP</strong> configura a pasta da IA, liga o servidor e gera o JSON para o cliente.
+        Feito em Rust.
       </p>
       <div class="actions">
         <a class="btn primary" href="https://github.com/agora-nao01/MCPfile">Ver o repositório</a>
@@ -26,12 +27,49 @@
 
     <main>
       <section>
+        <h2>Como funciona</h2>
+        <p>O MCPfile é um aplicativo de desktop feito em Rust. O mesmo executável tem três modos:</p>
+        <ul>
+          <li><strong>Interface (padrão)</strong>: abre a janela do explorador de arquivos com a aba MCP.</li>
+          <li><strong>Servidor MCP stdio</strong> (<code>--stdio</code>): o cliente MCP inicia o processo e troca mensagens JSON pelo terminal.</li>
+          <li><strong>Servidor MCP Streamable HTTP</strong> (<code>--http 8080</code>): atende em <code>POST /mcp</code>, por exemplo em <code>http://127.0.0.1:8080/mcp</code>.</li>
+        </ul>
+        <p>
+          Toda operação do MCP fica presa à pasta raiz: caminhos que tentam sair dela, inclusive por links
+          simbólicos, são recusados.
+        </p>
+      </section>
+
+      <section>
+        <h2>A janela</h2>
+        <p>O app tem duas abas:</p>
+        <div class="grid">
+          <article class="card">
+            <h3>Explorador</h3>
+            <p>
+              Locais (início, documentos, downloads), barra de caminho, tabela com nome, tipo, tamanho e data.
+              Clique duplo abre pasta ou arquivo. Também tem subir, voltar, atualizar, nova pasta, renomear,
+              excluir, propriedades e busca recursiva por nome.
+            </p>
+          </article>
+          <article class="card">
+            <h3>MCP</h3>
+            <p>
+              Troca a pasta raiz, inicia e para o servidor HTTP, gera o JSON de configuração (formato
+              <code>mcpServers</code> ou <code>servers</code> do VS Code) e o comando do Claude Code. Um botão
+              copia tudo.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <section>
         <h2>Estrutura</h2>
-        <p>O projeto tem cinco pastas. O servidor fica em <code>main</code> e usa só o Node.js, sem dependências.</p>
+        <p>O projeto tem cinco pastas. O código fica em <code>main</code> e usa Rust com <code>eframe</code>/<code>egui</code> (janela) e <code>serde_json</code>.</p>
         <div class="grid">
           <article class="card">
             <h3>main/</h3>
-            <p>Servidor MCP, ferramentas do explorador, site e arquivos usados em todas as versões.</p>
+            <p>Código Rust, build, site e arquivos usados em todas as versões.</p>
           </article>
           <article class="card">
             <h3>linux/</h3>
@@ -47,22 +85,9 @@
           </article>
           <article class="card">
             <h3>android/</h3>
-            <p>Iniciador para Termux, configuração de exemplo e passo a passo.</p>
+            <p>Iniciador para Termux (modo sem interface), configuração e passo a passo.</p>
           </article>
         </div>
-      </section>
-
-      <section>
-        <h2>Como funciona</h2>
-        <p>
-          O servidor abre uma pasta raiz e expõe ferramentas MCP para uma IA. Toda operação fica presa a essa
-          raiz: caminhos que tentam sair dela, inclusive por links simbólicos, são recusados.
-        </p>
-        <p>Transportes:</p>
-        <ul>
-          <li><strong>stdio</strong> (padrão): o cliente MCP inicia o processo e troca mensagens JSON pelo terminal.</li>
-          <li><strong>Streamable HTTP</strong>: o servidor atende em <code>POST /mcp</code>, por exemplo em <code>http://127.0.0.1:8080/mcp</code>.</li>
-        </ul>
       </section>
 
       <section>
@@ -91,15 +116,24 @@
 
       <section>
         <h2>Instalação</h2>
-        <p>Precisa de Node.js 18 ou mais novo. Não há dependências para instalar.</p>
+        <p>Precisa do Rust (https://rustup.rs). Não há dependências externas além das bibliotecas gráficas do sistema.</p>
         <pre><code>git clone https://github.com/agora-nao01/MCPfile.git
 cd MCPfile
-node main/server.js --root /caminho/da/pasta</code></pre>
+bash main/build.sh
+./main/dist/mcpfile</code></pre>
+        <p>
+          Para rodar só o servidor MCP:
+          <code>./main/dist/mcpfile --stdio --root /caminho/da/pasta</code> ou
+          <code>./main/dist/mcpfile --http 8080 --root /caminho/da/pasta</code>.
+        </p>
       </section>
 
       <section id="config">
         <h2>Gerar configuração</h2>
-        <p>Escolha o sistema, o formato do cliente e a pasta raiz. Copie o JSON e cole no arquivo do cliente.</p>
+        <p>
+          A aba MCP do app já gera este JSON com o caminho certo. Se preferir, gere aqui: escolha o sistema, o
+          formato do cliente e a pasta raiz. Copie o JSON e cole no arquivo do cliente.
+        </p>
         <div class="generator">
           <label>
             Sistema
@@ -170,8 +204,8 @@ node main/server.js --root /caminho/da/pasta</code></pre>
           <article class="card">
             <h3>ChatGPT</h3>
             <p>
-              Conectores do ChatGPT usam um endereço HTTPS público, não um comando local. Inicie o servidor em
-              modo HTTP (<code>--http 8080</code>) e abra um túnel HTTPS para ele, por exemplo com
+              Conectores do ChatGPT usam um endereço HTTPS público, não um comando local. Na aba MCP do app,
+              inicie o servidor HTTP e abra um túnel HTTPS para a porta, por exemplo com
               <code>cloudflared tunnel --url http://127.0.0.1:8080</code>. Use a URL
               <code>https://SEU-ENDERECO/mcp</code> no conector. Leia a tela "Segurança" antes.
             </p>
@@ -181,10 +215,11 @@ node main/server.js --root /caminho/da/pasta</code></pre>
 
       <section>
         <h2>Modo HTTP</h2>
-        <pre><code>node main/server.js --root /caminho/da/pasta --http 8080</code></pre>
+        <pre><code>./main/dist/mcpfile --http 8080 --root /caminho/da/pasta</code></pre>
         <p>
           O ponto de entrada MCP fica em <code>http://127.0.0.1:8080/mcp</code>. O endereço padrão escuta só
-          na própria máquina. Use <code>--host 0.0.0.0</code> apenas em rede confiável.
+          na própria máquina. Use <code>--host 0.0.0.0</code> apenas em rede confiável. Na interface, o botão
+          "Iniciar servidor" da aba MCP faz o mesmo.
         </p>
         <p>Para ver o estado do servidor, abra <code>http://127.0.0.1:8080/</code>.</p>
       </section>
@@ -192,7 +227,7 @@ node main/server.js --root /caminho/da/pasta</code></pre>
       <section>
         <h2>Segurança</h2>
         <ul>
-          <li>O servidor só aceita caminhos dentro da pasta raiz informada em <code>--root</code>.</li>
+          <li>O servidor só aceita caminhos dentro da pasta raiz informada em <code>--root</code> ou na aba MCP.</li>
           <li>Links simbólicos que apontam para fora da raiz são recusados.</li>
           <li>O modo HTTP não tem senha. Não publique o servidor na internet sem uma camada de acesso.</li>
           <li>Use uma raiz com os arquivos que a IA pode ler e alterar. Evite a pasta pessoal inteira.</li>

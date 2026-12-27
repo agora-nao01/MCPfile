@@ -2,27 +2,33 @@
 
 ## Requisitos
 
-- Node.js 18 ou mais novo (`node -v`).
+- Rust (https://rustup.rs) para compilar.
 
-## Testar
-
-```bat
-windows\start.cmd --root C:\Users\SEU_USUARIO
-```
-
-O servidor fala MCP por stdio. Ele fica em espera até o cliente MCP enviar mensagens.
-
-## Modo HTTP (rede local)
+## Compilar e abrir a interface
 
 ```bat
-windows\start.cmd --root C:\Users\SEU_USUARIO --http 8080
+cd main
+cargo build --release
+mkdir dist
+copy target\release\mcpfile.exe dist\mcpfile.exe
+cd ..
+windows\start.cmd
 ```
 
-O ponto de entrada fica em `http://127.0.0.1:8080/mcp`.
+A janela abre com o explorador de arquivos. A aba **MCP** configura a raiz, o servidor HTTP e o JSON para as IAs.
+
+## Servidor MCP (sem interface)
+
+```bat
+windows\start.cmd --stdio --root C:\Users\SeuUsuario
+windows\start.cmd --http 8080 --root C:\Users\SeuUsuario
+```
+
+O modo HTTP atende em `http://127.0.0.1:8080/mcp`.
 
 ## Ligar em uma IA (stdio)
 
-Use o arquivo `windows/mcp-config.json` como modelo. Troque `C:\caminho\para\MCPfile` e `C:\Users\SEU_USUARIO`.
+Use `windows/mcp-config.json` como modelo e troque os caminhos. O modelo chama `cmd /c ...\windows\start.cmd`.
 
 - Claude Desktop: `%APPDATA%\Claude\claude_desktop_config.json`
 - Cursor: `%USERPROFILE%\.cursor\mcp.json`
@@ -30,17 +36,4 @@ Use o arquivo `windows/mcp-config.json` como modelo. Troque `C:\caminho\para\MCP
 - Cline: opção "MCP Servers" nas configurações da extensão
 - Gemini CLI: `%USERPROFILE%\.gemini\settings.json`
 
-No Claude Desktop e em outros clientes com `"command": "node"`, também funciona:
-
-```json
-{
-  "mcpServers": {
-    "mcpfile": {
-      "command": "node",
-      "args": ["C:\\caminho\\para\\MCPfile\\main\\server.js", "--root", "C:\\Users\\SEU_USUARIO"]
-    }
-  }
-}
-```
-
-Depois de salvar, reinicie o cliente.
+Na interface, a aba MCP gera esse JSON com o caminho do executável já preenchido. Depois de salvar, reinicie o cliente.

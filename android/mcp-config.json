@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "mcpfile": {
-      "command": "bash",
-      "args": ["/data/data/com.termux/files/home/MCPfile/android/start.sh", "--root", "/storage/emulated/0"]
+      "command": "/data/data/com.termux/files/home/MCPfile/main/dist/mcpfile",
+      "args": ["--stdio", "--root", "/storage/emulated/0"]
     }
   }
 }

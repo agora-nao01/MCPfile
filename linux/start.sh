@@ -1,7 +1,22 @@
 #!/usr/bin/env bash
 # MCPfile - iniciador para Linux
-# Uso: ./linux/start.sh [--root /caminho] [--http 8080]
+# Uso: ./linux/start.sh [--root /caminho] [--stdio | --http 8080]
+# Sem --stdio/--http, abre a interface gráfica.
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec node "$DIR/../main/server.js" "$@"
+MAIN="$DIR/../main"
+BIN="$MAIN/dist/mcpfile"
+
+if [ ! -x "$BIN" ] && command -v cargo >/dev/null 2>&1; then
+  echo "Compilando MCPfile (primeira vez)..." >&2
+  bash "$MAIN/build.sh" >&2
+fi
+
+if [ ! -x "$BIN" ]; then
+  echo "Binário não encontrado: $BIN" >&2
+  echo "Instale o Rust (https://rustup.rs) e rode: bash \"$MAIN/build.sh\"" >&2
+  exit 1
+fi
+
+exec "$BIN" "$@"

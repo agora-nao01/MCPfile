@@ -2,7 +2,7 @@
   "mcpServers": {
     "mcpfile": {
       "command": "cmd",
-      "args": ["/c", "C:\\caminho\\para\\MCPfile\\windows\\start.cmd", "--root", "C:\\Users\\SEU_USUARIO"]
+      "args": ["/c", "C:\\caminho\\para\\MCPfile\\windows\\start.cmd", "--stdio", "--root", "C:\\Users\\SeuUsuario"]
     }
   }
 }

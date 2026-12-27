@@ -1,0 +1,939 @@
+use crate::explorer::{iso_time, FileExplorer, TOOL_NAMES};
+use crate::mcp::{self, HttpHandle, SharedExplorer};
+use eframe::egui;
+use egui_extras::{Column, TableBuilder};
+use serde_json::json;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Explorer,
+    Mcp,
+}
+
+#[derive(Clone)]
+struct Entry {
+    name: String,
+    path: PathBuf,
+    is_dir: bool,
+    kind: &'static str,
+    size: Option<u64>,
+    modified: Option<String>,
+}
+
+#[derive(Clone)]
+struct Hit {
+    path: PathBuf,
+    display: String,
+    is_dir: bool,
+}
+
+enum Dialog {
+    NewFolder { name: String },
+    Rename { name: String, target: PathBuf },
+    Delete { target: PathBuf, name: String, is_dir: bool },
+    Info { title: String, text: String },
+}
+
+pub struct App {
+    explorer: SharedExplorer,
+    cwd: PathBuf,
+    history: Vec<PathBuf>,
+    path_input: String,
+    entries: Vec<Entry>,
+    selected: Option<usize>,
+    hits: Option<Vec<Hit>>,
+    search_input: String,
+    status: String,
+    error: Option<String>,
+    tab: Tab,
+    dialog: Option<Dialog>,
+    http: Option<HttpHandle>,
+    http_port: String,
+    root_input: String,
+    format_vscode: bool,
+}
+
+impl App {
+    pub fn new(_cc: &eframe::CreationContext<'_>, explorer: SharedExplorer) -> Self {
+        let root = explorer
+            .read()
+            .map(|e| e.root().to_path_buf())
+            .unwrap_or_else(|_| PathBuf::from("."));
+        let mut app = Self {
+            explorer,
+            cwd: root.clone(),
+            history: Vec::new(),
+            path_input: root.display().to_string(),
+            entries: Vec::new(),
+            selected: None,
+            hits: None,
+            search_input: String::new(),
+            status: String::new(),
+            error: None,
+            tab: Tab::Explorer,
+            dialog: None,
+            http: None,
+            http_port: "8080".to_string(),
+            root_input: root.display().to_string(),
+            format_vscode: false,
+        };
+        app.refresh();
+        app
+    }
+
+    fn refresh(&mut self) {
+        self.entries.clear();
+        match fs::read_dir(&self.cwd) {
+            Ok(rd) => {
+                for item in rd.flatten() {
+                    let name = item.file_name().to_string_lossy().into_owned();
+                    let path = item.path();
+                    let Ok(meta) = fs::symlink_metadata(&path) else {
+                        continue;
+                    };
+                    let ft = meta.file_type();
+                    let is_dir = ft.is_dir();
+                    let kind = if ft.is_symlink() {
+                        "Link"
+                    } else if is_dir {
+                        "Pasta"
+                    } else if ft.is_file() {
+                        "Arquivo"
+                    } else {
+                        "Outro"
+                    };
+                    let size = if ft.is_file() { Some(meta.len()) } else { None };
+                    let modified = meta.modified().ok().map(iso_time);
+                    self.entries.push(Entry {
+                        name,
+                        path,
+                        is_dir,
+                        kind,
+                        size,
+                        modified,
+                    });
+                }
+                self.entries.sort_by(|a, b| {
+                    let da = (!a.is_dir) as u8;
+                    let db = (!b.is_dir) as u8;
+                    da.cmp(&db).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                });
+                self.status = format!("{} item(ns) em {}", self.entries.len(), self.cwd.display());
+            }
+            Err(e) => {
+                self.error = Some(format!("Não foi possível listar {}: {}", self.cwd.display(), e));
+            }
+        }
+    }
+
+    fn navigate(&mut self, path: PathBuf) {
+        let real = match fs::canonicalize(&path) {
+            Ok(p) if p.is_dir() => p,
+            _ => {
+                self.error = Some(format!("Pasta não encontrada: {}", path.display()));
+                return;
+            }
+        };
+        if real != self.cwd {
+            self.history.push(self.cwd.clone());
+        }
+        self.cwd = real;
+        self.path_input = self.cwd.display().to_string();
+        self.selected = None;
+        self.hits = None;
+        self.search_input.clear();
+        self.error = None;
+        self.refresh();
+    }
+
+    fn up(&mut self) {
+        if let Some(parent) = self.cwd.parent() {
+            self.navigate(parent.to_path_buf());
+        }
+    }
+
+    fn go_back(&mut self) {
+        if let Some(prev) = self.history.pop() {
+            self.cwd = prev;
+            self.path_input = self.cwd.display().to_string();
+            self.selected = None;
+            self.hits = None;
+            self.search_input.clear();
+            self.error = None;
+            self.refresh();
+        }
+    }
+
+    fn selected_entry(&self) -> Option<Entry> {
+        self.selected.and_then(|i| self.entries.get(i)).cloned()
+    }
+
+    fn activate(&mut self, idx: usize) {
+        if let Some(e) = self.entries.get(idx).cloned() {
+            if e.is_dir {
+                self.navigate(e.path);
+            } else {
+                self.open_file(&e.path);
+            }
+        }
+    }
+
+    fn open_file(&mut self, path: &Path) {
+        let result = if cfg!(target_os = "windows") {
+            Command::new("cmd")
+                .args(["/C", "start", "", &path.to_string_lossy()])
+                .spawn()
+        } else if cfg!(target_os = "macos") {
+            Command::new("open").arg(path).spawn()
+        } else {
+            Command::new("xdg-open").arg(path).spawn()
+        };
+        match result {
+            Ok(_) => self.status = format!("Abrindo {}", path.display()),
+            Err(e) => self.error = Some(format!("Não foi possível abrir {}: {}", path.display(), e)),
+        }
+    }
+
+    fn run_search(&mut self) {
+        let needle = self.search_input.trim().to_lowercase();
+        if needle.is_empty() {
+            self.hits = None;
+            return;
+        }
+        let mut out = Vec::new();
+        search_dir(&self.cwd, &needle, &self.cwd, 200, &mut out);
+        self.selected = None;
+        self.status = format!("{} resultado(s) para \"{}\"", out.len(), self.search_input.trim());
+        self.hits = Some(out);
+    }
+
+    fn set_root(&mut self, path: PathBuf) {
+        match FileExplorer::new(&path.display().to_string()) {
+            Ok(exp) => {
+                let root = exp.root().to_path_buf();
+                match self.explorer.write() {
+                    Ok(mut guard) => *guard = exp,
+                    Err(_) => {
+                        self.error = Some("Não foi possível trocar a raiz.".to_string());
+                        return;
+                    }
+                }
+                self.root_input = root.display().to_string();
+                self.error = None;
+                self.status = format!("Raiz MCP: {}{}", root.display(), if self.http.as_ref().map(|h| h.is_running()).unwrap_or(false) { " (servidor HTTP ativo)" } else { "" });
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn show_properties(&mut self, e: &Entry) {
+        let text = match fs::symlink_metadata(&e.path) {
+            Ok(m) => {
+                let size = if m.is_file() {
+                    format!("{} bytes", m.len())
+                } else {
+                    "-".to_string()
+                };
+                let modified = m.modified().ok().map(iso_time).unwrap_or_else(|| "-".to_string());
+                #[cfg(unix)]
+                let perms = {
+                    use std::os::unix::fs::PermissionsExt;
+                    format!("0{:o}", m.permissions().mode() & 0o777)
+                };
+                #[cfg(not(unix))]
+                let perms = "-".to_string();
+                format!(
+                    "Caminho: {}\nTipo: {}\nTamanho: {}\nModificado: {}\nPermissões: {}",
+                    e.path.display(),
+                    e.kind,
+                    size,
+                    modified,
+                    perms
+                )
+            }
+            Err(err) => format!("Não foi possível ler os detalhes: {}", err),
+        };
+        self.dialog = Some(Dialog::Info {
+            title: format!("Propriedades - {}", e.name),
+            text,
+        });
+    }
+
+    fn build_config(&self) -> String {
+        let exe = std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "mcpfile".to_string());
+        let root = self
+            .explorer
+            .read()
+            .map(|e| e.root().display().to_string())
+            .unwrap_or_default();
+        let config = if self.format_vscode {
+            json!({
+                "servers": {
+                    "mcpfile": {
+                        "type": "stdio",
+                        "command": exe,
+                        "args": ["--stdio", "--root", root]
+                    }
+                }
+            })
+        } else {
+            json!({
+                "mcpServers": {
+                    "mcpfile": {
+                        "command": exe,
+                        "args": ["--stdio", "--root", root]
+                    }
+                }
+            })
+        };
+        serde_json::to_string_pretty(&config).unwrap_or_default()
+    }
+
+    fn build_claude_command(&self) -> String {
+        let exe = std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "mcpfile".to_string());
+        let root = self
+            .explorer
+            .read()
+            .map(|e| e.root().display().to_string())
+            .unwrap_or_default();
+        format!("claude mcp add mcpfile -- \"{}\" --stdio --root \"{}\"", exe, root)
+    }
+
+    fn top_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("top").show(ctx, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.heading("MCPfile");
+                ui.separator();
+                if ui.selectable_label(self.tab == Tab::Explorer, "Explorador").clicked() {
+                    self.tab = Tab::Explorer;
+                }
+                if ui.selectable_label(self.tab == Tab::Mcp, "MCP").clicked() {
+                    self.tab = Tab::Mcp;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let running = self.http.as_ref().map(|h| h.is_running()).unwrap_or(false);
+                    if running {
+                        ui.colored_label(egui::Color32::from_rgb(70, 170, 90), "Servidor MCP ativo");
+                    } else {
+                        ui.label("Servidor MCP parado");
+                    }
+                });
+            });
+            ui.add_space(4.0);
+        });
+    }
+
+    fn status_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                if let Some(err) = &self.error {
+                    ui.colored_label(egui::Color32::from_rgb(220, 90, 90), err);
+                } else {
+                    ui.label(&self.status);
+                }
+            });
+            ui.add_space(2.0);
+        });
+    }
+
+    fn sidebar(&mut self, ctx: &egui::Context) {
+        let mut go: Option<PathBuf> = None;
+        let mut set_root_to: Option<PathBuf> = None;
+        egui::SidePanel::left("side")
+            .resizable(false)
+            .default_width(220.0)
+            .show(ctx, |ui| {
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("Locais").strong());
+                let root = self
+                    .explorer
+                    .read()
+                    .map(|e| e.root().to_path_buf())
+                    .unwrap_or_default();
+                if ui.selectable_label(self.cwd == root, "Pasta raiz (MCP)").clicked() {
+                    go = Some(root);
+                }
+                if let Some(home) = dirs::home_dir() {
+                    if ui.selectable_label(self.cwd == home, "Início").clicked() {
+                        go = Some(home);
+                    }
+                    let places = [
+                        ("Área de Trabalho", dirs::desktop_dir()),
+                        ("Documentos", dirs::document_dir()),
+                        ("Downloads", dirs::download_dir()),
+                        ("Imagens", dirs::picture_dir()),
+                    ];
+                    for (label, dir) in places {
+                        if let Some(d) = dir {
+                            if ui.selectable_label(self.cwd == d, label).clicked() {
+                                go = Some(d);
+                            }
+                        }
+                    }
+                }
+                ui.separator();
+                ui.label(egui::RichText::new("Pasta atual").strong());
+                ui.label(egui::RichText::new(self.cwd.display().to_string()).small());
+                ui.add_space(4.0);
+                if ui.button("Usar como raiz MCP").clicked() {
+                    set_root_to = Some(self.cwd.clone());
+                }
+                ui.separator();
+                ui.label(egui::RichText::new("Dica").strong());
+                ui.label(
+                    egui::RichText::new(
+                        "Clique duas vezes para abrir uma pasta ou um arquivo. A IA só acessa a raiz MCP.",
+                    )
+                    .small(),
+                );
+            });
+        if let Some(p) = go {
+            self.navigate(p);
+        }
+        if let Some(p) = set_root_to {
+            self.set_root(p);
+        }
+    }
+
+    fn explorer_panel(&mut self, ctx: &egui::Context) {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Subir").clicked() {
+                    self.up();
+                }
+                if ui.button("Voltar").clicked() {
+                    self.go_back();
+                }
+                if ui.button("Atualizar").clicked() {
+                    self.refresh();
+                }
+                ui.separator();
+                if ui.button("Nova pasta").clicked() {
+                    self.dialog = Some(Dialog::NewFolder { name: String::new() });
+                }
+                let has_sel = self.selected_entry().is_some();
+                if ui.add_enabled(has_sel, egui::Button::new("Renomear")).clicked() {
+                    if let Some(e) = self.selected_entry() {
+                        self.dialog = Some(Dialog::Rename {
+                            name: e.name.clone(),
+                            target: e.path.clone(),
+                        });
+                    }
+                }
+                if ui.add_enabled(has_sel, egui::Button::new("Excluir")).clicked() {
+                    if let Some(e) = self.selected_entry() {
+                        self.dialog = Some(Dialog::Delete {
+                            target: e.path.clone(),
+                            name: e.name.clone(),
+                            is_dir: e.is_dir,
+                        });
+                    }
+                }
+                if ui.add_enabled(has_sel, egui::Button::new("Propriedades")).clicked() {
+                    if let Some(e) = self.selected_entry() {
+                        self.show_properties(&e);
+                    }
+                }
+                if ui.add_enabled(has_sel, egui::Button::new("Abrir")).clicked() {
+                    if let Some(i) = self.selected {
+                        self.activate(i);
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Caminho:");
+                if ui.button("Ir").clicked() {
+                    let p = PathBuf::from(self.path_input.trim());
+                    self.navigate(p);
+                }
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.path_input)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Caminho da pasta"),
+                );
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    let p = PathBuf::from(self.path_input.trim());
+                    self.navigate(p);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Buscar:");
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.search_input)
+                        .desired_width(280.0)
+                        .hint_text("nome ou parte do nome"),
+                );
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    self.run_search();
+                }
+                if ui.button("Buscar").clicked() {
+                    self.run_search();
+                }
+                if self.hits.is_some() && ui.button("Limpar busca").clicked() {
+                    self.hits = None;
+                    self.search_input.clear();
+                    self.refresh();
+                }
+            });
+            ui.separator();
+
+            let mut clicked: Option<usize> = None;
+            let mut double: Option<usize> = None;
+            let mut open_hit: Option<usize> = None;
+
+            if let Some(hits) = self.hits.clone() {
+                if hits.is_empty() {
+                    ui.label("Nenhum item encontrado.");
+                }
+                TableBuilder::new(ui)
+                    .striped(true)
+                    .resizable(true)
+                    .column(Column::initial(90.0))
+                    .column(Column::remainder())
+                    .header(22.0, |mut header| {
+                        header.col(|ui| {
+                            ui.strong("Tipo");
+                        });
+                        header.col(|ui| {
+                            ui.strong("Caminho");
+                        });
+                    })
+                    .body(|body| {
+                        body.rows(22.0, hits.len(), |mut row| {
+                            let i = row.index();
+                            let h = &hits[i];
+                            row.col(|ui| {
+                                ui.label(if h.is_dir { "Pasta" } else { "Arquivo" });
+                            });
+                            row.col(|ui| {
+                                if ui.selectable_label(false, &h.display).clicked() {
+                                    open_hit = Some(i);
+                                }
+                            });
+                        });
+                    });
+            } else {
+                let entries = self.entries.clone();
+                let selected = self.selected;
+                if entries.is_empty() {
+                    ui.label("Pasta vazia.");
+                }
+                TableBuilder::new(ui)
+                    .striped(true)
+                    .resizable(true)
+                    .column(Column::initial(360.0).at_least(160.0))
+                    .column(Column::initial(80.0))
+                    .column(Column::initial(100.0))
+                    .column(Column::remainder())
+                    .header(24.0, |mut header| {
+                        header.col(|ui| {
+                            ui.strong("Nome");
+                        });
+                        header.col(|ui| {
+                            ui.strong("Tipo");
+                        });
+                        header.col(|ui| {
+                            ui.strong("Tamanho");
+                        });
+                        header.col(|ui| {
+                            ui.strong("Modificado");
+                        });
+                    })
+                    .body(|body| {
+                        body.rows(24.0, entries.len(), |mut row| {
+                            let i = row.index();
+                            let e = &entries[i];
+                            row.col(|ui| {
+                                let r = ui.selectable_label(selected == Some(i), &e.name);
+                                if r.clicked() {
+                                    clicked = Some(i);
+                                }
+                                if r.double_clicked() {
+                                    double = Some(i);
+                                }
+                            });
+                            row.col(|ui| {
+                                ui.label(e.kind);
+                            });
+                            row.col(|ui| {
+                                ui.label(format_size(e.size));
+                            });
+                            row.col(|ui| {
+                                ui.label(format_mtime(e.modified.as_deref()));
+                            });
+                        });
+                    });
+            }
+
+            if let Some(i) = clicked {
+                self.selected = Some(i);
+            }
+            if let Some(i) = double {
+                self.selected = Some(i);
+                self.activate(i);
+            }
+            if let Some(i) = open_hit {
+                if let Some(h) = self.hits.as_ref().and_then(|v| v.get(i)).cloned() {
+                    if h.is_dir {
+                        self.navigate(h.path);
+                    } else {
+                        let parent = h.path.parent().map(|p| p.to_path_buf());
+                        self.hits = None;
+                        self.search_input.clear();
+                        if let Some(p) = parent {
+                            self.navigate(p);
+                        }
+                        self.open_file(&h.path);
+                    }
+                }
+            }
+        });
+    }
+
+    fn mcp_panel(&mut self, ctx: &egui::Context) {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.add_space(6.0);
+                ui.heading("Servidor MCP");
+                ui.label(
+                    "Configure aqui o acesso das IAs. A IA só pode ler e alterar arquivos dentro da pasta raiz.",
+                );
+                let tool_list = TOOL_NAMES.join(", ");
+                ui.label(egui::RichText::new(format!("Ferramentas ({}): {}", TOOL_NAMES.len(), tool_list)).small());
+                ui.separator();
+
+                ui.label(egui::RichText::new("Pasta raiz").strong());
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.root_input).desired_width(420.0));
+                    if ui.button("Aplicar raiz").clicked() {
+                        let p = PathBuf::from(self.root_input.trim());
+                        self.set_root(p);
+                    }
+                    if ui.button("Usar pasta atual do explorador").clicked() {
+                        self.root_input = self.cwd.display().to_string();
+                    }
+                });
+                let current_root = self
+                    .explorer
+                    .read()
+                    .map(|e| e.root().display().to_string())
+                    .unwrap_or_default();
+                ui.label(format!("Raiz ativa: {}", current_root));
+                ui.separator();
+
+                ui.label(egui::RichText::new("Servidor HTTP (Streamable HTTP)").strong());
+                ui.label("Para clientes que conectam por URL (ChatGPT, clientes remotos). Endereço: POST /mcp.");
+                let running = self.http.as_ref().map(|h| h.is_running()).unwrap_or(false);
+                ui.horizontal(|ui| {
+                    ui.label("Porta:");
+                    ui.add(egui::TextEdit::singleline(&mut self.http_port).desired_width(70.0));
+                    if running {
+                        if ui.button("Parar servidor").clicked() {
+                            if let Some(mut h) = self.http.take() {
+                                h.stop();
+                            }
+                            self.error = None;
+                            self.status = "Servidor HTTP parado.".to_string();
+                        }
+                    } else if ui.button("Iniciar servidor").clicked() {
+                        match self.http_port.trim().parse::<u16>() {
+                            Ok(port) if port > 0 => {
+                                match mcp::start_http(self.explorer.clone(), "127.0.0.1", port) {
+                                    Ok(h) => {
+                                        self.status = format!("Servidor HTTP em {}", h.url);
+                                        self.error = None;
+                                        self.http = Some(h);
+                                    }
+                                    Err(e) => {
+                                        self.error = Some(e);
+                                        self.status.clear();
+                                    }
+                                }
+                            }
+                            _ => self.error = Some("Porta inválida.".to_string()),
+                        }
+                    }
+                });
+                if let Some(h) = &self.http {
+                    if h.is_running() {
+                        ui.label(format!("Ativo em: {}", h.url));
+                        ui.label("Para ChatGPT: abra um túnel HTTPS para a porta e use https://ENDERECO-DO-TUNEL/mcp no conector.");
+                        ui.add(
+                            egui::TextEdit::multiline(
+                                &mut format!("cloudflared tunnel --url http://127.0.0.1:{}", h.port),
+                            )
+                            .code_editor()
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(1),
+                        );
+                    }
+                }
+                ui.separator();
+
+                ui.label(egui::RichText::new("Configuração para clientes MCP (stdio)").strong());
+                ui.label("O cliente inicia o MCPfile como processo. Copie o JSON e cole no arquivo de configuração do cliente.");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.format_vscode, false, "Padrão (mcpServers)");
+                    ui.selectable_value(&mut self.format_vscode, true, "VS Code (servers)");
+                });
+                let config = self.build_config();
+                ui.horizontal(|ui| {
+                    if ui.button("Copiar configuração").clicked() {
+                        ctx.copy_text(config.clone());
+                        self.status = "Configuração copiada.".to_string();
+                        self.error = None;
+                    }
+                });
+                let mut shown = config.clone();
+                ui.add(
+                    egui::TextEdit::multiline(&mut shown)
+                        .code_editor()
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(12),
+                );
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new("Comando para Claude Code / Gemini CLI").strong());
+                let cmd = self.build_claude_command();
+                let mut cmd_shown = cmd.clone();
+                ui.add(
+                    egui::TextEdit::multiline(&mut cmd_shown)
+                        .code_editor()
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(2),
+                );
+                if ui.button("Copiar comando").clicked() {
+                    ctx.copy_text(cmd.clone());
+                    self.status = "Comando copiado.".to_string();
+                    self.error = None;
+                }
+                ui.separator();
+
+                ui.label(egui::RichText::new("Onde colar cada JSON").strong());
+                let rows = [
+                    ("Claude Desktop", "claude_desktop_config.json: ~/.config/Claude (Linux), ~/Library/Application Support/Claude (macOS) ou %APPDATA%\\Claude (Windows)."),
+                    ("Cursor", "~/.cursor/mcp.json (global) ou .cursor/mcp.json na pasta do projeto."),
+                    ("VS Code (GitHub Copilot)", ".vscode/mcp.json na pasta do projeto. Use o formato \"VS Code (servers)\"."),
+                    ("Windsurf", "~/.codeium/windsurf/mcp_config.json."),
+                    ("Cline (VS Code)", "Configurações da extensão > MCP Servers > Configure MCP Servers."),
+                    ("Gemini CLI", "~/.gemini/settings.json ou o comando acima."),
+                    ("ChatGPT", "Conector com URL HTTPS pública. Use o servidor HTTP e um túnel HTTPS para a porta."),
+                ];
+                for (name, where_to) in rows {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(name);
+                        ui.label(format!("- {}", where_to));
+                    });
+                }
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("Segurança: o servidor HTTP não tem senha. Não publique a porta na internet sem uma camada de acesso. Prefira uma raiz com só os arquivos que a IA pode acessar.")
+                        .small(),
+                );
+                ui.add_space(12.0);
+            });
+        });
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        let Some(mut dlg) = self.dialog.take() else {
+            return;
+        };
+        let title = match &dlg {
+            Dialog::NewFolder { .. } => "Nova pasta".to_string(),
+            Dialog::Rename { .. } => "Renomear".to_string(),
+            Dialog::Delete { .. } => "Excluir".to_string(),
+            Dialog::Info { title, .. } => title.clone(),
+        };
+        let mut done = false;
+        egui::Window::new(title)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| match &mut dlg {
+                Dialog::NewFolder { name } => {
+                    ui.label("Nome da nova pasta:");
+                    let resp = ui.add(egui::TextEdit::singleline(name).desired_width(320.0));
+                    resp.request_focus();
+                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    ui.horizontal(|ui| {
+                        if ui.button("Criar").clicked() || enter {
+                            let clean = name.trim().to_string();
+                            if clean.is_empty() {
+                                self.error = Some("Informe um nome.".to_string());
+                            } else {
+                                match fs::create_dir(self.cwd.join(&clean)) {
+                                    Ok(_) => {
+                                        self.error = None;
+                                        self.status = format!("Pasta criada: {}", clean);
+                                        self.refresh();
+                                        done = true;
+                                    }
+                                    Err(e) => self.error = Some(format!("Falha ao criar pasta: {}", e)),
+                                }
+                            }
+                        }
+                        if ui.button("Cancelar").clicked() {
+                            done = true;
+                        }
+                    });
+                }
+                Dialog::Rename { name, target } => {
+                    ui.label(format!("Novo nome para {}:", target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+                    let resp = ui.add(egui::TextEdit::singleline(name).desired_width(320.0));
+                    resp.request_focus();
+                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    ui.horizontal(|ui| {
+                        if ui.button("Renomear").clicked() || enter {
+                            let clean = name.trim().to_string();
+                            if clean.is_empty() {
+                                self.error = Some("Informe um nome.".to_string());
+                            } else if clean.contains('/') || clean.contains('\\') {
+                                self.error = Some("O nome não pode ter / ou \\.".to_string());
+                            } else {
+                                let dest = self.cwd.join(&clean);
+                                if dest == *target {
+                                    done = true;
+                                } else if dest.exists() {
+                                    self.error = Some(format!("Já existe um item com o nome: {}", clean));
+                                } else {
+                                    match fs::rename(&*target, &dest) {
+                                        Ok(_) => {
+                                            self.error = None;
+                                            self.selected = None;
+                                            self.status = format!("Renomeado para: {}", clean);
+                                            self.refresh();
+                                            done = true;
+                                        }
+                                        Err(e) => self.error = Some(format!("Falha ao renomear: {}", e)),
+                                    }
+                                }
+                            }
+                        }
+                        if ui.button("Cancelar").clicked() {
+                            done = true;
+                        }
+                    });
+                }
+                Dialog::Delete { target, name, is_dir } => {
+                    ui.label(format!("Excluir \"{}\"?", name));
+                    if *is_dir {
+                        ui.label("A pasta e todo o conteúdo serão apagados. Não há como desfazer.");
+                    } else {
+                        ui.label("Não há como desfazer.");
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Excluir").clicked() {
+                            let result = if *is_dir {
+                                fs::remove_dir_all(&*target)
+                            } else {
+                                fs::remove_file(&*target)
+                            };
+                            match result {
+                                Ok(_) => {
+                                    self.error = None;
+                                    self.selected = None;
+                                    self.status = format!("Excluído: {}", name);
+                                    self.refresh();
+                                    done = true;
+                                }
+                                Err(e) => self.error = Some(format!("Falha ao excluir: {}", e)),
+                            }
+                        }
+                        if ui.button("Cancelar").clicked() {
+                            done = true;
+                        }
+                    });
+                }
+                Dialog::Info { text, .. } => {
+                    ui.label(egui::RichText::new(text.as_str()).monospace());
+                    if ui.button("Fechar").clicked() {
+                        done = true;
+                    }
+                }
+            });
+        if !done {
+            self.dialog = Some(dlg);
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.top_bar(ctx);
+        self.status_bar(ctx);
+        match self.tab {
+            Tab::Explorer => {
+                self.sidebar(ctx);
+                self.explorer_panel(ctx);
+            }
+            Tab::Mcp => self.mcp_panel(ctx),
+        }
+        self.dialogs(ctx);
+    }
+}
+
+fn search_dir(dir: &Path, needle: &str, base: &Path, max: usize, out: &mut Vec<Hit>) {
+    if out.len() >= max {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut items: Vec<fs::DirEntry> = rd.flatten().collect();
+    items.sort_by_key(|e| e.file_name().to_string_lossy().to_lowercase());
+    for e in items {
+        if out.len() >= max {
+            return;
+        }
+        let Ok(ft) = e.file_type() else {
+            continue;
+        };
+        let name = e.file_name().to_string_lossy().into_owned();
+        let path = e.path();
+        if name.to_lowercase().contains(needle) {
+            let display = path
+                .strip_prefix(base)
+                .map(|r| r.display().to_string())
+                .unwrap_or_else(|_| path.display().to_string());
+            out.push(Hit {
+                path: path.clone(),
+                display,
+                is_dir: ft.is_dir(),
+            });
+        }
+        if ft.is_dir() && !ft.is_symlink() {
+            search_dir(&path, needle, base, max, out);
+        }
+    }
+}
+
+fn format_size(size: Option<u64>) -> String {
+    match size {
+        None => "-".to_string(),
+        Some(b) if b < 1024 => format!("{} B", b),
+        Some(b) if b < 1024 * 1024 => format!("{:.1} KB", b as f64 / 1024.0),
+        Some(b) if b < 1024 * 1024 * 1024 => format!("{:.1} MB", b as f64 / (1024.0 * 1024.0)),
+        Some(b) => format!("{:.1} GB", b as f64 / (1024.0 * 1024.0 * 1024.0)),
+    }
+}
+
+fn format_mtime(iso: Option<&str>) -> String {
+    let Some(s) = iso else {
+        return "-".to_string();
+    };
+    if s.len() >= 16 {
+        format!("{}/{}/{} {}", &s[8..10], &s[5..7], &s[0..4], &s[11..16])
+    } else {
+        s.to_string()
+    }
+}

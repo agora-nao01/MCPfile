@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "mcpfile": {
-      "command": "node",
-      "args": ["/caminho/para/MCPfile/main/server.js", "--root", "/caminho/da/pasta"]
+      "command": "/caminho/para/MCPfile/main/dist/mcpfile",
+      "args": ["--stdio", "--root", "/caminho/da/pasta"]
     }
   }
 }

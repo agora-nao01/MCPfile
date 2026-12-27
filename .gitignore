@@ -1,4 +1,5 @@
-node_modules/
+main/target/
+main/dist/
 .DS_Store
 Thumbs.db
 *.log
