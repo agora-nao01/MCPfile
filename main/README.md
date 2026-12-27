@@ -38,15 +38,17 @@ Opções:
 - `--http [porta]`: transporte Streamable HTTP em `POST /mcp`. Padrão: porta 8080.
 - `--host <endereço>`: endereço do modo HTTP. Padrão: `127.0.0.1`.
 - `--token <token>`: token exigido em toda requisição do modo HTTP (ver abaixo). Padrão: variável `MCP_FILE_TOKEN` ou um token gerado automaticamente a cada execução (impresso no console).
+- `--login <usuario:senha>`: usa login HTTP Basic no modo HTTP em vez de token.
+- `--no-auth`: desliga a autenticação do modo HTTP (qualquer pessoa com a URL acessa; use só em rede confiável).
 - `--tunnel`: com `--http`, inicia o `cloudflared` automaticamente, imprime a URL pública `https://...trycloudflare.com/mcp` e o cabeçalho do token. Precisa do `cloudflared` instalado no PATH.
 
 ## Aba MCP da interface
 
 - Mostra e troca a pasta raiz (a IA só acessa essa pasta).
-- Gera e mostra o token (ou permite digitar/gerar outro) e liga e desliga o servidor HTTP em `http://127.0.0.1:PORTA/mcp`.
+- Gera e mostra o token (ou permite digitar/gerar outro), oferece também login (usuário e senha) ou "Sem token", e liga e desliga o servidor HTTP em `http://127.0.0.1:PORTA/mcp`.
 - Tem o botão "Iniciar servidor + túnel": sobe o HTTP, inicia o `cloudflared`, lê a URL pública e mostra o endereço `https://...trycloudflare.com/mcp` e "Parar túnel".
 - Gera o JSON de configuração stdio (formato `mcpServers` ou `servers` do VS Code) e o comando do Claude Code.
-- Gera também o JSON HTTP (URL pública + `Authorization: Bearer <token>`) e um link para abrir o site já preenchido com essa URL e o token.
+- Gera também o JSON HTTP (URL pública + autenticação escolhida: Bearer, Basic ou nenhuma) e um link para abrir o site já preenchido com essa URL e a autenticação.
 - A configuração stdio aponta para o próprio executável com `--stdio --root <raiz>`.
 
 ## Protocolo
@@ -63,17 +65,14 @@ por stdin/stdout, então só quem já pode rodar o binário tem acesso.
 
 Já o transporte `--http` abre uma porta TCP. Sem autenticação, qualquer processo local — inclusive
 uma aba do navegador rodando JavaScript contra `http://127.0.0.1:PORTA/mcp` — poderia ler, escrever
-ou apagar arquivos dentro da raiz configurada. Por isso toda requisição HTTP (exceto o preflight
-`OPTIONS`) agora exige o cabeçalho:
+ou apagar arquivos dentro da raiz configurada. O modo HTTP aceita três formas de proteção (todas
+valem para toda requisição, exceto o preflight `OPTIONS`, e também para o túnel público):
 
-```
-Authorization: Bearer <token>
-```
+- **Token (padrão)**: cabeçalho `Authorization: Bearer <token>`. O token vem de `--token`, da variável `MCP_FILE_TOKEN` ou de um valor gerado automaticamente e impresso no console.
+- **Login**: `--login usuario:senha` ou a opção "Login" na janela. O cliente envia `Authorization: Basic <base64(usuario:senha)>`. No navegador aparece uma caixa de login.
+- **Sem autenticação**: `--no-auth` ou a opção "Sem token" na janela. Qualquer pessoa com a URL usa o servidor, inclusive `run_command`; use só em rede confiável e nunca com o túnel público aberto.
 
-O token vem de `--token`, da variável `MCP_FILE_TOKEN` ou, se nenhum dos dois for informado, de um
-valor gerado automaticamente e impresso no console a cada vez que o servidor HTTP sobe. Guarde esse
-token com o mesmo cuidado de uma senha e configure-o no cliente MCP (ou gere um fixo com `--token`
-se precisar que ele não mude a cada reinício).
+Guarde o token ou a senha com o mesmo cuidado de uma senha e configure no cliente MCP.
 
 ## Ferramenta de terminal (`run_command`)
 

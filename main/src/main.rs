@@ -24,6 +24,8 @@ Opções:
   --host <endereço>  Endereço do modo HTTP. Padrão: 127.0.0.1.
   --token <token>    Token exigido no cabeçalho \"Authorization: Bearer <token>\" do modo HTTP.
                       Padrão: variável MCP_FILE_TOKEN ou um token gerado automaticamente (impresso no console).
+  --login <u:s>      Usa login HTTP Basic com usuário e senha no formato usuario:senha.
+  --no-auth          Desliga a autenticação do modo HTTP (qualquer um com a URL acessa).
   --tunnel           Com --http, inicia o cloudflared automaticamente e mostra a URL pública HTTPS.
   --help, -h         Mostra esta ajuda.
   --version, -v      Mostra a versão.
@@ -33,6 +35,8 @@ Exemplos:
   mcpfile --stdio --root /home/usuario/Documentos
   mcpfile --http 8080 --root /home/usuario/Documentos --token minha-chave-secreta
   mcpfile --http 8080 --root /home/usuario/Documentos --tunnel
+  mcpfile --http 8080 --root /home/usuario/Documentos --login usuario:senha
+  mcpfile --http 8080 --root /home/usuario/Documentos --no-auth
 ";
 
 fn main() {
@@ -43,6 +47,8 @@ fn main() {
     let mut port: u16 = 8080;
     let mut host = "127.0.0.1".to_string();
     let mut token: Option<String> = None;
+    let mut login: Option<String> = None;
+    let mut no_auth = false;
     let mut tunnel = false;
 
     let mut i = 0;
@@ -77,6 +83,11 @@ fn main() {
                 i += 1;
                 token = argv.get(i).cloned();
             }
+            "--login" => {
+                i += 1;
+                login = argv.get(i).cloned();
+            }
+            "--no-auth" => no_auth = true,
             "--tunnel" => tunnel = true,
             "--help" | "-h" => {
                 print!("{}", USAGE);
@@ -113,21 +124,38 @@ fn main() {
         if stdio {
             mcp::run_stdio(shared);
         }
-        let token_val = token
-            .clone()
-            .or_else(|| std::env::var("MCP_FILE_TOKEN").ok())
-            .unwrap_or_else(|| {
-                let t = generate_token();
-                eprintln!("[mcpfile] Nenhum --token/MCP_FILE_TOKEN informado. Token gerado para esta sessão:");
-                eprintln!("[mcpfile]   {}", t);
-                eprintln!(
-                    "[mcpfile] Toda requisição ao servidor HTTP precisa do cabeçalho: Authorization: Bearer {}",
+        let auth = if no_auth {
+            eprintln!("[mcpfile] AVISO: servidor HTTP sem autenticação. Qualquer pessoa com a URL pode usar as ferramentas, inclusive run_command.");
+            mcp::Auth::None
+        } else if let Some(spec) = login.clone() {
+            match spec.split_once(':') {
+                Some((user, password)) if !user.trim().is_empty() && !password.is_empty() => {
+                    mcp::Auth::Basic { user: user.trim().to_string(), password: password.to_string() }
+                }
+                _ => {
+                    eprintln!("[mcpfile] --login precisa ser usuario:senha (os dois não vazios).");
+                    std::process::exit(1);
+                }
+            }
+        } else {
+            let t = token
+                .clone()
+                .or_else(|| std::env::var("MCP_FILE_TOKEN").ok())
+                .unwrap_or_else(|| {
+                    let t = generate_token();
+                    eprintln!("[mcpfile] Nenhum --token/MCP_FILE_TOKEN informado. Token gerado para esta sessão:");
+                    eprintln!("[mcpfile]   {}", t);
                     t
-                );
-                t
-            });
-        let token_for_log = token_val.clone();
-        match mcp::start_http(shared, &host, port, token_val) {
+                });
+            mcp::Auth::Bearer(t)
+        };
+        match &auth {
+            mcp::Auth::Bearer(t) => eprintln!("[mcpfile] Autenticação: token. Cabeçalho: Authorization: Bearer {}", t),
+            mcp::Auth::Basic { user, .. } => eprintln!("[mcpfile] Autenticação: login HTTP Basic (usuário \"{}\").", user),
+            mcp::Auth::None => {}
+        }
+        let auth_header_for_log = auth.header_value();
+        match mcp::start_http(shared, &host, port, auth) {
             Ok(handle) => {
                 let url = handle.url.clone();
                 eprintln!("[mcpfile] Servidor HTTP em {}", url);
@@ -148,7 +176,11 @@ fn main() {
                         Ok(public_base) => {
                             let public_mcp = format!("{}/mcp", public_base.trim_end_matches('/'));
                             eprintln!("[mcpfile] Túnel público pronto: {}", public_mcp);
-                            eprintln!("[mcpfile] Cabeçalho: Authorization: Bearer {}", token_for_log);
+                            if !auth_header_for_log.is_empty() {
+                                eprintln!("[mcpfile] Cabeçalho: Authorization: {}", auth_header_for_log);
+                            } else {
+                                eprintln!("[mcpfile] Sem autenticação: o endereço público está aberto.");
+                            }
                         }
                         Err(e) => {
                             eprintln!("[mcpfile] {}", e);

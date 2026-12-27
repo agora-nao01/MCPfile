@@ -33,7 +33,7 @@
         <ul>
           <li><strong>Interface (padrão)</strong>: abre a janela do explorador de arquivos com a aba MCP.</li>
           <li><strong>Servidor MCP stdio</strong> (<code>--stdio</code>): o cliente MCP inicia o processo e troca mensagens JSON pelo terminal.</li>
-          <li><strong>Servidor MCP Streamable HTTP</strong> (<code>--http 8080</code>): atende em <code>POST /mcp</code>, por exemplo em <code>http://127.0.0.1:8080/mcp</code>. Exige o cabeçalho <code>Authorization: Bearer &lt;token&gt;</code>.</li>
+          <li><strong>Servidor MCP Streamable HTTP</strong> (<code>--http 8080</code>): atende em <code>POST /mcp</code>, por exemplo em <code>http://127.0.0.1:8080/mcp</code>. Pode usar token (<code>Authorization: Bearer</code>), login (<code>Authorization: Basic</code> com usuário e senha) ou ficar sem autenticação.</li>
         </ul>
         <p>
           Com <code>--tunnel</code> (ou o botão "Iniciar servidor + túnel" na janela), o app inicia o
@@ -142,7 +142,7 @@ bash main/build.sh
         <p>
           A aba MCP do app já gera este JSON com o caminho, a URL e o token certos, e tem um botão que abre
           esta página já preenchida. Se preferir, gere aqui: escolha o sistema, o formato do cliente e a pasta
-          raiz (ou, para HTTP, cole a URL pública e o token). O JSON é atualizado automaticamente a cada mudança.
+          raiz (ou, para HTTP, cole a URL pública e escolha token, login ou sem autenticação). O JSON é atualizado automaticamente a cada mudança.
         </p>
         <div class="generator">
           <label>
@@ -173,9 +173,27 @@ bash main/build.sh
               <input id="url" type="text" spellcheck="false" placeholder="https://algo.trycloudflare.com" />
             </label>
             <label>
+              Proteção do servidor HTTP
+              <select id="auth-mode">
+                <option value="token">Token (Authorization: Bearer)</option>
+                <option value="login">Login (usuário e senha, HTTP Basic)</option>
+                <option value="none">Sem token (aberto)</option>
+              </select>
+            </label>
+            <label id="token-field">
               Token do servidor HTTP (Authorization: Bearer)
               <input id="token" type="text" spellcheck="false" placeholder="token gerado na aba MCP" />
             </label>
+            <div id="login-fields">
+              <label>
+                Usuário do login
+                <input id="user" type="text" spellcheck="false" placeholder="usuário configurado na aba MCP" />
+              </label>
+              <label>
+                Senha do login
+                <input id="password" type="password" spellcheck="false" placeholder="senha configurada na aba MCP" />
+              </label>
+            </div>
           </div>
           <div class="output-head">
             <span>Arquivo de configuração</span>
@@ -239,11 +257,15 @@ bash main/build.sh
       <section>
         <h2>Modo HTTP</h2>
         <pre><code>./main/dist/mcpfile --http 8080 --root /caminho/da/pasta --token minha-chave-secreta
+./main/dist/mcpfile --http 8080 --root /caminho/da/pasta --login usuario:senha
+./main/dist/mcpfile --http 8080 --root /caminho/da/pasta --no-auth
 ./main/dist/mcpfile --http 8080 --root /caminho/da/pasta --tunnel</code></pre>
         <p>
           O ponto de entrada MCP fica em <code>http://127.0.0.1:8080/mcp</code>. O endereço padrão escuta só
           na própria máquina. Use <code>--host 0.0.0.0</code> apenas em rede confiável. Sem <code>--token</code>
-          nem a variável <code>MCP_FILE_TOKEN</code>, o app gera um token e mostra no console. Com
+          nem a variável <code>MCP_FILE_TOKEN</code>, o app gera um token e mostra no console. Use
+          <code>--login usuario:senha</code> para login HTTP Basic ou <code>--no-auth</code> para desligar a
+          autenticação. Com
           <code>--tunnel</code>, ele inicia o <code>cloudflared</code> e imprime a URL pública. Na interface, o
           botão "Iniciar servidor + túnel" da aba MCP faz o mesmo.
         </p>
@@ -256,7 +278,8 @@ bash main/build.sh
         <ul>
           <li>O servidor só aceita caminhos dentro da pasta raiz informada em <code>--root</code> ou na aba MCP.</li>
           <li>Links simbólicos que apontam para fora da raiz são recusados.</li>
-          <li>O modo HTTP exige <code>Authorization: Bearer &lt;token&gt;</code> em toda requisição (menos o OPTIONS). O túnel público também exige o token. Guarde o token como uma senha.</li>
+          <li>O modo HTTP pode usar token (<code>Authorization: Bearer &lt;token&gt;</code>), login (<code>Authorization: Basic</code> com usuário e senha) ou ficar sem autenticação. Token e login valem para toda requisição (menos o OPTIONS) e para o túnel público. Guarde o token ou a senha como segredos.</li>
+          <li>Sem autenticação (<code>--no-auth</code> ou "Sem token" na janela), qualquer pessoa com a URL pode usar as ferramentas, inclusive <code>run_command</code>. Use só em máquina ou rede confiável e nunca com o túnel público aberto.</li>
           <li><code>run_command</code> executa comandos bash com as permissões do seu usuário e pode acessar arquivos fora da raiz (por exemplo, para compilar ou dar chmod). Use só com clientes MCP de confiança.</li>
           <li>Use uma raiz com os arquivos que a IA pode ler e alterar. Evite a pasta pessoal inteira.</li>
         </ul>

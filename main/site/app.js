@@ -31,7 +31,12 @@ const osSelect = document.getElementById('os');
 const formatSelect = document.getElementById('format');
 const rootInput = document.getElementById('root');
 const urlInput = document.getElementById('url');
+const authModeSelect = document.getElementById('auth-mode');
+const tokenField = document.getElementById('token-field');
+const loginFields = document.getElementById('login-fields');
 const tokenInput = document.getElementById('token');
+const userInput = document.getElementById('user');
+const passwordInput = document.getElementById('password');
 const output = document.getElementById('output');
 const where = document.getElementById('where');
 const claudeCode = document.getElementById('claude-code');
@@ -55,7 +60,32 @@ function endpointFromUrl(rawUrl) {
   return base.endsWith('/mcp') ? base : `${base}/mcp`;
 }
 
-function buildConfig(osKey, format, rootPath, rawUrl, rawToken) {
+function base64Utf8(text) {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+  return btoa(binary);
+}
+
+function authHeader(authMode, rawToken, rawUser, rawPassword) {
+  if (authMode === 'none') {
+    return '';
+  }
+  if (authMode === 'login') {
+    const user = rawUser.trim();
+    const password = rawPassword;
+    if (user === '' && password === '') {
+      return '';
+    }
+    return `Basic ${base64Utf8(`${user}:${password}`)}`;
+  }
+  const token = rawToken.trim();
+  return token === '' ? '' : `Bearer ${token}`;
+}
+
+function buildConfig(osKey, format, rootPath, rawUrl, rawToken, authMode, rawUser, rawPassword) {
   const info = OS_INFO[osKey];
   const vscode = isVscode(format);
   if (isHttp(format)) {
@@ -63,9 +93,9 @@ function buildConfig(osKey, format, rootPath, rawUrl, rawToken) {
       type: 'http',
       url: endpointFromUrl(rawUrl),
     };
-    const token = rawToken.trim();
-    if (token !== '') {
-      entry.headers = { Authorization: `Bearer ${token}` };
+    const header = authHeader(authMode, rawToken, rawUser, rawPassword);
+    if (header !== '') {
+      entry.headers = { Authorization: header };
     }
     return vscode
       ? { servers: { mcpfile: entry } }
@@ -102,22 +132,33 @@ function update() {
   const root = rootInput.value.trim() === '' ? info.root : rootInput.value.trim();
   const rawUrl = urlInput.value.trim();
   const rawToken = tokenInput.value.trim();
+  const authMode = authModeSelect ? authModeSelect.value : 'token';
+  const rawUser = userInput ? userInput.value.trim() : '';
+  const rawPassword = passwordInput ? passwordInput.value : '';
 
   if (rootField) rootField.style.display = http ? 'none' : '';
   if (httpFields) httpFields.classList.toggle('visible', http);
+  if (tokenField) tokenField.style.display = authMode === 'token' ? '' : 'none';
+  if (loginFields) loginFields.style.display = authMode === 'login' ? '' : 'none';
 
   output.textContent = JSON.stringify(
-    buildConfig(osKey, format, root, rawUrl, rawToken),
+    buildConfig(osKey, format, root, rawUrl, rawToken, authMode, rawUser, rawPassword),
     null,
     2,
   );
+  const authNote = authMode === 'none'
+    ? ' Sem autenticação: qualquer pessoa com a URL pode usar o servidor, inclusive run_command.'
+    : authMode === 'login'
+      ? ' O JSON inclui o cabeçalho Authorization: Basic com o usuário e a senha.'
+      : ' O JSON inclui o cabeçalho Authorization: Bearer com o token.';
   where.textContent = http
-    ? 'Para clientes que aceitam MCP por HTTP (ChatGPT, Claude e outros). O servidor precisa estar ligado; o cabeçalho Authorization vai junto no JSON. A IA só acessa a pasta raiz do app.'
+    ? `Para clientes que aceitam MCP por HTTP (ChatGPT, Claude e outros). O servidor precisa estar ligado; o cabeçalho Authorization vai junto no JSON.${authNote} A IA só acessa a pasta raiz do app.`
     : info.where;
 
   if (http) {
     const endpoint = endpointFromUrl(rawUrl);
-    const headerPart = rawToken === '' ? '' : ` --header "Authorization: Bearer ${rawToken}"`;
+    const header = authHeader(authMode, rawToken, rawUser, rawPassword);
+    const headerPart = header === '' ? '' : ` --header "Authorization: ${header}"`;
     claudeCode.textContent = `claude mcp add --transport http mcpfile "${endpoint}"${headerPart}`;
   } else {
     claudeCode.textContent = `claude mcp add mcpfile -- "${info.command}" --stdio --root "${root}"`;
@@ -130,7 +171,13 @@ function applyPrefillFromHash() {
     return;
   }
   urlInput.value = params.get('url') || '';
+  const mode = params.get('mode');
+  if (authModeSelect) {
+    authModeSelect.value = mode === 'login' || mode === 'none' ? mode : 'token';
+  }
   tokenInput.value = params.get('token') || '';
+  if (userInput) userInput.value = params.get('user') || '';
+  if (passwordInput) passwordInput.value = params.get('password') || '';
   const fmt = params.get('format');
   formatSelect.value = fmt === 'http-vscode' ? 'http-vscode' : 'http';
   if (params.get('os') && OS_INFO[params.get('os')]) {
@@ -149,6 +196,9 @@ formatSelect.addEventListener('change', update);
 rootInput.addEventListener('input', update);
 urlInput.addEventListener('input', update);
 tokenInput.addEventListener('input', update);
+if (authModeSelect) authModeSelect.addEventListener('change', update);
+if (userInput) userInput.addEventListener('input', update);
+if (passwordInput) passwordInput.addEventListener('input', update);
 window.addEventListener('hashchange', applyPrefillFromHash);
 
 copyButton.addEventListener('click', async () => {

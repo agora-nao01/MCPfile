@@ -15,6 +15,13 @@ enum Tab {
     Mcp,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum AuthMode {
+    Token,
+    Login,
+    None,
+}
+
 #[derive(Clone)]
 struct Entry {
     name: String,
@@ -55,8 +62,11 @@ pub struct App {
     http: Option<HttpHandle>,
     tunnel: Option<TunnelHandle>,
     http_port: String,
+    http_auth_mode: AuthMode,
     http_token_input: String,
-    active_token: Option<String>,
+    http_user_input: String,
+    http_password_input: String,
+    active_auth: Option<mcp::Auth>,
     root_input: String,
     format_vscode: bool,
 }
@@ -83,8 +93,11 @@ impl App {
             http: None,
             tunnel: None,
             http_port: "8080".to_string(),
+            http_auth_mode: AuthMode::Token,
             http_token_input: String::new(),
-            active_token: None,
+            http_user_input: String::new(),
+            http_password_input: String::new(),
+            active_auth: None,
             root_input: root.display().to_string(),
             format_vscode: false,
         };
@@ -329,17 +342,34 @@ impl App {
         } else {
             format!("{}/mcp", base.trim_end_matches('/'))
         };
-        let token = self
-            .active_token
-            .clone()
-            .unwrap_or_else(|| self.http_token_input.trim().to_string());
+        let header = if let Some(auth) = &self.active_auth {
+            auth.header_value()
+        } else {
+            match self.http_auth_mode {
+                AuthMode::Token if !self.http_token_input.trim().is_empty() => {
+                    format!("Bearer {}", self.http_token_input.trim())
+                }
+                AuthMode::Login
+                    if !self.http_user_input.trim().is_empty()
+                        && !self.http_password_input.is_empty() =>
+                {
+                    let raw = format!(
+                        "{}:{}",
+                        self.http_user_input.trim(),
+                        self.http_password_input
+                    );
+                    format!("Basic {}", mcp::base64_encode(raw.as_bytes()))
+                }
+                _ => String::new(),
+            }
+        };
         let mut server = serde_json::Map::new();
         server.insert("type".to_string(), json!("http"));
         server.insert("url".to_string(), json!(endpoint));
-        if !token.is_empty() {
+        if !header.is_empty() {
             server.insert(
                 "headers".to_string(),
-                json!({ "Authorization": format!("Bearer {}", token) }),
+                json!({ "Authorization": header }),
             );
         }
         let config = if self.format_vscode {
@@ -351,14 +381,32 @@ impl App {
     }
 
     fn build_site_link(&self, public_base: &str) -> String {
-        let token = self.active_token.clone().unwrap_or_default();
         let format = if self.format_vscode { "http-vscode" } else { "http" };
-        format!(
-            "https://agora-nao01.github.io/MCPfile/#url={}&token={}&format={}",
-            url_encode(public_base),
-            url_encode(&token),
-            format
-        )
+        match &self.active_auth {
+            Some(mcp::Auth::Basic { user, password }) => format!(
+                "https://agora-nao01.github.io/MCPfile/#url={}&mode=login&user={}&password={}&format={}",
+                url_encode(public_base),
+                url_encode(user),
+                url_encode(password),
+                format
+            ),
+            Some(mcp::Auth::None) => format!(
+                "https://agora-nao01.github.io/MCPfile/#url={}&mode=none&format={}",
+                url_encode(public_base),
+                format
+            ),
+            Some(mcp::Auth::Bearer(token)) => format!(
+                "https://agora-nao01.github.io/MCPfile/#url={}&token={}&format={}",
+                url_encode(public_base),
+                url_encode(token),
+                format
+            ),
+            None => format!(
+                "https://agora-nao01.github.io/MCPfile/#url={}&format={}",
+                url_encode(public_base),
+                format
+            ),
+        }
     }
 
     fn start_server(&mut self) -> bool {
@@ -367,18 +415,29 @@ impl App {
         }
         match self.http_port.trim().parse::<u16>() {
             Ok(port) if port > 0 => {
-                let token = if self.http_token_input.trim().is_empty() {
-                    let t = crate::generate_token();
-                    self.http_token_input = t.clone();
-                    t
-                } else {
-                    self.http_token_input.trim().to_string()
+                let auth = match self.http_auth_mode {
+                    AuthMode::Token => {
+                        if self.http_token_input.trim().is_empty() {
+                            self.http_token_input = crate::generate_token();
+                        }
+                        mcp::Auth::Bearer(self.http_token_input.trim().to_string())
+                    }
+                    AuthMode::Login => {
+                        let user = self.http_user_input.trim().to_string();
+                        let password = self.http_password_input.clone();
+                        if user.is_empty() || password.is_empty() {
+                            self.error = Some("Preencha usuário e senha para usar o login.".to_string());
+                            return false;
+                        }
+                        mcp::Auth::Basic { user, password }
+                    }
+                    AuthMode::None => mcp::Auth::None,
                 };
-                match mcp::start_http(self.explorer.clone(), "127.0.0.1", port, token.clone()) {
+                match mcp::start_http(self.explorer.clone(), "127.0.0.1", port, auth.clone()) {
                     Ok(h) => {
                         self.status = format!("Servidor HTTP em {}", h.url);
                         self.error = None;
-                        self.active_token = Some(token);
+                        self.active_auth = Some(auth);
                         self.http = Some(h);
                         true
                     }
@@ -434,7 +493,7 @@ impl App {
         if let Some(mut h) = self.http.take() {
             h.stop();
         }
-        self.active_token = None;
+        self.active_auth = None;
         self.error = None;
         self.status = "Servidor HTTP parado.".to_string();
     }
@@ -797,7 +856,7 @@ impl App {
                 ui.separator();
 
                 ui.label(egui::RichText::new("Servidor HTTP (Streamable HTTP)").strong());
-                ui.label("Para clientes que conectam por URL (ChatGPT, clientes remotos). Endereço: POST /mcp. Toda requisição precisa do token (Authorization: Bearer).");
+                ui.label("Para clientes que conectam por URL (ChatGPT, clientes remotos). Endereço: POST /mcp. Escolha como proteger o acesso: token, login ou sem autenticação.");
                 let running = self.http.as_ref().map(|h| h.is_running()).unwrap_or(false);
                 ui.horizontal(|ui| {
                     ui.label("Porta:");
@@ -821,28 +880,74 @@ impl App {
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Token (Authorization: Bearer):");
-                    ui.add_enabled(
-                        !running,
-                        egui::TextEdit::singleline(&mut self.http_token_input)
-                            .desired_width(320.0)
-                            .hint_text("deixe em branco para gerar automaticamente ao iniciar"),
-                    );
-                    if ui.add_enabled(!running, egui::Button::new("Gerar")).clicked() {
-                        self.http_token_input = crate::generate_token();
-                    }
+                    ui.label("Autenticação:");
+                    ui.add_enabled_ui(!running, |ui| {
+                        ui.selectable_value(&mut self.http_auth_mode, AuthMode::Token, "Token");
+                        ui.selectable_value(&mut self.http_auth_mode, AuthMode::Login, "Login (usuário e senha)");
+                        ui.selectable_value(&mut self.http_auth_mode, AuthMode::None, "Sem token");
+                    });
                 });
+                match self.http_auth_mode {
+                    AuthMode::Token => {
+                        ui.horizontal(|ui| {
+                            ui.label("Token (Authorization: Bearer):");
+                            ui.add_enabled(
+                                !running,
+                                egui::TextEdit::singleline(&mut self.http_token_input)
+                                    .desired_width(320.0)
+                                    .hint_text("deixe em branco para gerar automaticamente ao iniciar"),
+                            );
+                            if ui.add_enabled(!running, egui::Button::new("Gerar")).clicked() {
+                                self.http_token_input = crate::generate_token();
+                            }
+                        });
+                    }
+                    AuthMode::Login => {
+                        ui.horizontal(|ui| {
+                            ui.label("Usuário:");
+                            ui.add_enabled(
+                                !running,
+                                egui::TextEdit::singleline(&mut self.http_user_input)
+                                    .desired_width(160.0)
+                                    .hint_text("ex.: admin"),
+                            );
+                            ui.label("Senha:");
+                            ui.add_enabled(
+                                !running,
+                                egui::TextEdit::singleline(&mut self.http_password_input)
+                                    .password(true)
+                                    .desired_width(160.0),
+                            );
+                        });
+                        ui.label(egui::RichText::new("O cliente envia Authorization: Basic (usuário e senha em Base64). O navegador também mostra uma caixa de login.").small());
+                    }
+                    AuthMode::None => {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(210, 140, 40),
+                            "Sem token: qualquer pessoa com a URL usa o servidor, inclusive run_command. Use só em rede confiável.",
+                        );
+                    }
+                }
                 if running {
                     let local_url = self.http.as_ref().map(|h| h.url.clone()).unwrap_or_default();
                     ui.label(format!("Ativo em: {}", local_url));
-                    if let Some(tok) = self.active_token.clone() {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(format!("Token em uso: {}", tok)).monospace());
-                            if ui.button("Copiar token").clicked() {
-                                ctx.copy_text(tok.clone());
-                                self.status = "Token copiado.".to_string();
-                            }
-                        });
+                    match self.active_auth.clone() {
+                        Some(mcp::Auth::Bearer(tok)) => {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(format!("Token em uso: {}", tok)).monospace());
+                                if ui.button("Copiar token").clicked() {
+                                    ctx.copy_text(tok.clone());
+                                    self.status = "Token copiado.".to_string();
+                                }
+                            });
+                        }
+                        Some(mcp::Auth::Basic { user, .. }) => {
+                            ui.label(format!("Login em uso: {} (HTTP Basic)", user));
+                        }
+                        Some(mcp::Auth::None) => {
+                            ui.colored_label(egui::Color32::from_rgb(210, 140, 40), "Sem autenticação: servidor aberto.");
+                        }
+                        None => {}
                     }
                     ui.separator();
                     ui.label(egui::RichText::new("Túnel público automático (Cloudflare)").strong());
@@ -863,9 +968,20 @@ impl App {
                             });
                             let public_mcp = format!("{}/mcp", url.trim_end_matches('/'));
                             ui.label(egui::RichText::new(format!("Endereço para o conector: {}", public_mcp)).monospace());
-                            ui.label(
-                                "No ChatGPT: crie um conector com essa URL e configure o cabeçalho Authorization com o token acima.",
-                            );
+                            match &self.active_auth {
+                                Some(mcp::Auth::None) => {
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(210, 140, 40),
+                                        "No ChatGPT: use essa URL. ATENÇÃO: sem autenticação, quem tiver a URL pode usar o servidor.",
+                                    );
+                                }
+                                Some(mcp::Auth::Basic { .. }) => {
+                                    ui.label("No ChatGPT: crie um conector com essa URL e use o login (usuário e senha) configurado acima (HTTP Basic).");
+                                }
+                                _ => {
+                                    ui.label("No ChatGPT: crie um conector com essa URL e configure o cabeçalho Authorization com o token acima.");
+                                }
+                            }
                         } else if tunnel_alive {
                             ui.horizontal(|ui| {
                                 ui.spinner();
@@ -876,7 +992,7 @@ impl App {
                         self.start_tunnel();
                     }
                     ui.separator();
-                    ui.label(egui::RichText::new("Configuração HTTP (URL + token)").strong());
+                    ui.label(egui::RichText::new("Configuração HTTP (URL + autenticação)").strong());
                     ui.label("Para clientes que aceitam servidor HTTP. Use a URL pública quando o túnel estiver ativo.");
                     let http_cfg = self.build_http_config(tunnel_url.as_deref());
                     let mut http_shown = http_cfg.clone();
@@ -952,7 +1068,7 @@ impl App {
                     ("Windsurf", "~/.codeium/windsurf/mcp_config.json."),
                     ("Cline (VS Code)", "Configurações da extensão > MCP Servers > Configure MCP Servers."),
                     ("Gemini CLI", "~/.gemini/settings.json ou o comando acima."),
-                    ("ChatGPT", "Conector com URL HTTPS pública. Na aba MCP use \"Iniciar servidor + túnel\" e cole a configuração HTTP (URL + token) no conector."),
+                    ("ChatGPT", "Conector com URL HTTPS pública. Na aba MCP use \"Iniciar servidor + túnel\" e cole a configuração HTTP (URL + autenticação) no conector."),
                     ("Terminal / compilar", "A ferramenta run_command executa comandos bash (Linux/Ubuntu) pela IA, com o diretório inicial dentro da raiz. Use para compilar, dar chmod e rodar scripts."),
                 ];
                 for (name, where_to) in rows {
@@ -963,7 +1079,7 @@ impl App {
                 }
                 ui.add_space(6.0);
                 ui.label(
-                    egui::RichText::new("Segurança: o servidor HTTP exige o cabeçalho Authorization: Bearer <token> em toda requisição (menos o preflight OPTIONS). O túnel público também exige esse token. A ferramenta run_command executa comandos com as permissões do seu usuário (pode acessar arquivos fora da raiz): use só com clientes MCP de confiança e com uma raiz que contenha apenas o que a IA pode ver.")
+                    egui::RichText::new("Segurança: o servidor HTTP aceita três modos: token (Authorization: Bearer <token>), login (Authorization: Basic com usuário e senha) ou sem autenticação. Token e login valem para toda requisição (menos o preflight OPTIONS) e para o túnel público. Sem autenticação, qualquer pessoa com a URL pode usar o servidor. A ferramenta run_command executa comandos com as permissões do seu usuário (pode acessar arquivos fora da raiz): use só com clientes MCP de confiança e com uma raiz que contenha apenas o que a IA pode ver.")
                         .small(),
                 );
                 ui.add_space(12.0);

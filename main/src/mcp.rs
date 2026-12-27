@@ -20,6 +20,91 @@ pub const INSTRUCTIONS: &str = "Explorador de arquivos genérico (MCPfile). Todo
 
 pub type SharedExplorer = Arc<RwLock<FileExplorer>>;
 
+/// Método de autenticação do servidor HTTP.
+#[derive(Clone, Debug)]
+pub enum Auth {
+    /// Cabeçalho `Authorization: Bearer <token>`.
+    Bearer(String),
+    /// Cabeçalho `Authorization: Basic <base64(usuario:senha)>`.
+    Basic { user: String, password: String },
+    /// Sem autenticação: qualquer pessoa com a URL pode usar o servidor.
+    None,
+}
+
+impl Auth {
+    /// Valor completo do cabeçalho `Authorization`, ou string vazia em `None`.
+    pub fn header_value(&self) -> String {
+        match self {
+            Auth::Bearer(t) => format!("Bearer {}", t),
+            Auth::Basic { user, password } => {
+                format!("Basic {}", base64_encode(format!("{}:{}", user, password).as_bytes()))
+            }
+            Auth::None => String::new(),
+        }
+    }
+
+    fn kind(&self) -> &'static str {
+        match self {
+            Auth::Bearer(_) => "token",
+            Auth::Basic { .. } => "login",
+            Auth::None => "nenhuma",
+        }
+    }
+
+    fn authorized(&self, header: Option<&str>) -> bool {
+        match self {
+            Auth::None => true,
+            _ => {
+                let expected = self.header_value();
+                header
+                    .map(|h| constant_time_eq(h.as_bytes(), expected.as_bytes()))
+                    .unwrap_or(false)
+            }
+        }
+    }
+
+    fn unauthorized_body(&self) -> String {
+        match self {
+            Auth::Bearer(_) => json!({ "error": "Não autorizado. Envie o cabeçalho \"Authorization: Bearer <token>\"." }).to_string(),
+            Auth::Basic { .. } => json!({ "error": "Não autorizado. Envie o cabeçalho \"Authorization: Basic <base64(usuario:senha)>\"." }).to_string(),
+            Auth::None => String::new(),
+        }
+    }
+
+    fn challenge(&self) -> Option<&'static str> {
+        match self {
+            Auth::Bearer(_) => Some("Bearer"),
+            Auth::Basic { .. } => Some("Basic realm=\"MCPfile\""),
+            Auth::None => None,
+        }
+    }
+}
+
+/// Codifica bytes em Base64 padrão (RFC 4648). Usado pelo login Basic e pela interface.
+pub(crate) fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
 fn rpc_result(id: Value, result: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }
@@ -179,11 +264,11 @@ impl Drop for HttpHandle {
     }
 }
 
-/// Inicia o servidor HTTP. `token` é exigido em toda requisição (exceto o
-/// preflight OPTIONS) através do cabeçalho `Authorization: Bearer <token>`,
-/// para impedir que qualquer página aberta no navegador do usuário (ou outro
-/// processo local) chame as ferramentas de arquivo sem autorização.
-pub fn start_http(explorer: SharedExplorer, host: &str, port: u16, token: String) -> Result<HttpHandle, String> {
+/// Inicia o servidor HTTP. `auth` define como toda requisição (exceto o
+/// preflight OPTIONS) é autorizada: token Bearer, login Basic ou sem
+/// autenticação. Por padrão use token para impedir que páginas abertas no
+/// navegador ou outros processos locais chamem as ferramentas sem permissão.
+pub fn start_http(explorer: SharedExplorer, host: &str, port: u16, auth: Auth) -> Result<HttpHandle, String> {
     let listener = TcpListener::bind((host, port))
         .map_err(|e| format!("Não foi possível abrir {}:{}: {}", host, port, e))?;
     let local = listener
@@ -194,7 +279,7 @@ pub fn start_http(explorer: SharedExplorer, host: &str, port: u16, token: String
         .map_err(|e| format!("Falha ao configurar o servidor: {}", e))?;
     let stop = Arc::new(AtomicBool::new(false));
     let stop_flag = stop.clone();
-    let token = Arc::new(token);
+    let auth = Arc::new(auth);
     let join = thread::spawn(move || loop {
         if stop_flag.load(Ordering::SeqCst) {
             break;
@@ -202,9 +287,9 @@ pub fn start_http(explorer: SharedExplorer, host: &str, port: u16, token: String
         match listener.accept() {
             Ok((stream, _)) => {
                 let exp = explorer.clone();
-                let tok = token.clone();
+                let auth = auth.clone();
                 thread::spawn(move || {
-                    let _ = handle_connection(stream, exp, tok);
+                    let _ = handle_connection(stream, exp, auth);
                 });
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -251,7 +336,7 @@ fn respond(stream: &mut TcpStream, status: u16, body: &str, extra: &[(&str, &str
     let _ = stream.flush();
 }
 
-fn handle_connection(mut stream: TcpStream, explorer: SharedExplorer, token: Arc<String>) -> Result<(), String> {
+fn handle_connection(mut stream: TcpStream, explorer: SharedExplorer, auth: Arc<Auth>) -> Result<(), String> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let mut raw: Vec<u8> = Vec::new();
     let mut buf = [0u8; 4096];
@@ -319,21 +404,14 @@ fn handle_connection(mut stream: TcpStream, explorer: SharedExplorer, token: Arc
         return Ok(());
     }
 
-    // Toda requisição real (fora o preflight acima) precisa do token.
-    // Isso impede que qualquer página aberta no navegador, ou outro processo
-    // local sem o segredo, chame as ferramentas de arquivo por este servidor.
-    let expected = format!("Bearer {}", token.as_str());
-    let authorized = authorization
-        .as_deref()
-        .map(|h| constant_time_eq(h.as_bytes(), expected.as_bytes()))
-        .unwrap_or(false);
-    if !authorized {
-        respond(
-            &mut stream,
-            401,
-            &json!({ "error": "Não autorizado. Envie o cabeçalho \"Authorization: Bearer <token>\"." }).to_string(),
-            &[("WWW-Authenticate", "Bearer")],
-        );
+    // Toda requisição real (fora o preflight acima) precisa passar pela
+    // autenticação configurada (token, login ou nenhuma).
+    if !auth.authorized(authorization.as_deref()) {
+        let extra: Vec<(&str, &str)> = auth
+            .challenge()
+            .map(|c| vec![("WWW-Authenticate", c)])
+            .unwrap_or_default();
+        respond(&mut stream, 401, &auth.unauthorized_body(), &extra);
         return Ok(());
     }
 
@@ -356,6 +434,7 @@ fn handle_connection(mut stream: TcpStream, explorer: SharedExplorer, token: Arc
             "version": SERVER_VERSION,
             "transport": "streamable-http",
             "endpoint": "/mcp",
+            "auth": auth.kind(),
             "protocol": LATEST_PROTOCOL,
             "root": root,
             "tools": TOOL_NAMES

@@ -30,6 +30,15 @@ Para um token fixo:
 bash linux/start.sh --http 8080 --root "$HOME" --token "minha-chave-secreta"
 ```
 
+Também dá para usar login (usuário e senha, HTTP Basic) ou desligar a autenticação:
+
+```bash
+bash linux/start.sh --http 8080 --root "$HOME" --login usuario:senha
+bash linux/start.sh --http 8080 --root "$HOME" --no-auth
+```
+
+Sem autenticação, qualquer pessoa com a URL usa o servidor, inclusive `run_command`. Use só em rede confiável.
+
 ## Ligar em uma IA (stdio)
 
 Use `linux/mcp-config.json` como modelo e troque os caminhos.
@@ -52,7 +61,7 @@ Com o `cloudflared` instalado, um comando sobe o servidor HTTP e o túnel juntos
 bash linux/start.sh --http 8080 --root "$HOME" --tunnel
 ```
 
-Na interface, o botão "Iniciar servidor + túnel" da aba MCP faz o mesmo. O túnel também exige o token.
+Na interface, o botão "Iniciar servidor + túnel" da aba MCP faz o mesmo. O túnel também exige o token ou o login escolhido; sem autenticação, ele fica aberto.
 
 ## Terminal para a IA
 
