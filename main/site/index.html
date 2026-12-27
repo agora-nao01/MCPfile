@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MCPfile - Explorador de arquivos com MCP para as IAs mais usadas</title>
+    <meta
+      name="description"
+      content="Explorador de arquivos genérico com MCP (Model Context Protocol). Funciona em Linux, Windows, Android e macOS. Configuração para Claude, ChatGPT, Gemini, Cursor, VS Code Copilot, Windsurf e Cline."
+    />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header class="hero">
+      <p class="tag">Model Context Protocol</p>
+      <h1>MCPfile</h1>
+      <p class="lead">
+        Um explorador de arquivos genérico com MCP. Uma pasta raiz, dez ferramentas e o mesmo servidor
+        em Linux, Windows, Android e macOS.
+      </p>
+      <div class="actions">
+        <a class="btn primary" href="https://github.com/agora-nao01/MCPfile">Ver o repositório</a>
+        <a class="btn" href="#config">Gerar configuração</a>
+      </div>
+    </header>
+
+    <main>
+      <section>
+        <h2>Estrutura</h2>
+        <p>O projeto tem cinco pastas. O servidor fica em <code>main</code> e usa só o Node.js, sem dependências.</p>
+        <div class="grid">
+          <article class="card">
+            <h3>main/</h3>
+            <p>Servidor MCP, ferramentas do explorador, site e arquivos usados em todas as versões.</p>
+          </article>
+          <article class="card">
+            <h3>linux/</h3>
+            <p>Iniciador <code>start.sh</code>, configuração de exemplo e passo a passo.</p>
+          </article>
+          <article class="card">
+            <h3>windows/</h3>
+            <p>Iniciador <code>start.cmd</code>, configuração de exemplo e passo a passo.</p>
+          </article>
+          <article class="card">
+            <h3>macOS/</h3>
+            <p>Iniciador <code>start.command</code>, configuração de exemplo e passo a passo.</p>
+          </article>
+          <article class="card">
+            <h3>android/</h3>
+            <p>Iniciador para Termux, configuração de exemplo e passo a passo.</p>
+          </article>
+        </div>
+      </section>
+
+      <section>
+        <h2>Como funciona</h2>
+        <p>
+          O servidor abre uma pasta raiz e expõe ferramentas MCP para uma IA. Toda operação fica presa a essa
+          raiz: caminhos que tentam sair dela, inclusive por links simbólicos, são recusados.
+        </p>
+        <p>Transportes:</p>
+        <ul>
+          <li><strong>stdio</strong> (padrão): o cliente MCP inicia o processo e troca mensagens JSON pelo terminal.</li>
+          <li><strong>Streamable HTTP</strong>: o servidor atende em <code>POST /mcp</code>, por exemplo em <code>http://127.0.0.1:8080/mcp</code>.</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>Ferramentas MCP</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Ferramenta</th>
+              <th>O que faz</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>list_directory</code></td><td>Lista arquivos e pastas com tipo, tamanho e data.</td></tr>
+            <tr><td><code>directory_tree</code></td><td>Mostra a árvore de um diretório até uma profundidade.</td></tr>
+            <tr><td><code>search_files</code></td><td>Procura por texto ou curingas (<code>*</code>, <code>?</code>) de forma recursiva.</td></tr>
+            <tr><td><code>file_info</code></td><td>Mostra tipo, tamanho, datas e permissões.</td></tr>
+            <tr><td><code>read_file</code></td><td>Lê um arquivo de texto, com intervalo de linhas.</td></tr>
+            <tr><td><code>write_file</code></td><td>Cria ou sobrescreve um arquivo. Também adiciona no fim.</td></tr>
+            <tr><td><code>create_directory</code></td><td>Cria uma pasta com os níveis que faltam.</td></tr>
+            <tr><td><code>move_path</code></td><td>Move ou renomeia um arquivo ou pasta.</td></tr>
+            <tr><td><code>copy_path</code></td><td>Copia um arquivo ou pasta.</td></tr>
+            <tr><td><code>delete_path</code></td><td>Exclui arquivo, link ou pasta.</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section>
+        <h2>Instalação</h2>
+        <p>Precisa de Node.js 18 ou mais novo. Não há dependências para instalar.</p>
+        <pre><code>git clone https://github.com/agora-nao01/MCPfile.git
+cd MCPfile
+node main/server.js --root /caminho/da/pasta</code></pre>
+      </section>
+
+      <section id="config">
+        <h2>Gerar configuração</h2>
+        <p>Escolha o sistema, o formato do cliente e a pasta raiz. Copie o JSON e cole no arquivo do cliente.</p>
+        <div class="generator">
+          <label>
+            Sistema
+            <select id="os">
+              <option value="linux">Linux</option>
+              <option value="windows">Windows</option>
+              <option value="macos">macOS</option>
+              <option value="android">Android (Termux)</option>
+            </select>
+          </label>
+          <label>
+            Formato
+            <select id="format">
+              <option value="standard">Padrão (mcpServers) - Claude Desktop, Cursor, Windsurf, Cline, Gemini CLI</option>
+              <option value="vscode">VS Code (servers) - GitHub Copilot</option>
+            </select>
+          </label>
+          <label>
+            Pasta raiz que a IA pode acessar
+            <input id="root" type="text" spellcheck="false" />
+          </label>
+          <div class="output-head">
+            <span>Arquivo de configuração</span>
+            <button id="copy" class="btn small" type="button">Copiar</button>
+          </div>
+          <pre><code id="output"></code></pre>
+          <p class="hint" id="where"></p>
+        </div>
+      </section>
+
+      <section>
+        <h2>Ligar em cada IA</h2>
+        <div class="grid">
+          <article class="card">
+            <h3>Claude Desktop</h3>
+            <p>Cole o JSON do gerador no arquivo abaixo e reinicie o Claude.</p>
+            <ul class="paths">
+              <li><strong>Linux:</strong> <code>~/.config/Claude/claude_desktop_config.json</code></li>
+              <li><strong>macOS:</strong> <code>~/Library/Application Support/Claude/claude_desktop_config.json</code></li>
+              <li><strong>Windows:</strong> <code>%APPDATA%\Claude\claude_desktop_config.json</code></li>
+            </ul>
+          </article>
+          <article class="card">
+            <h3>Claude Code</h3>
+            <p>Use o comando abaixo ou crie um arquivo <code>.mcp.json</code> na pasta do projeto com o JSON do gerador.</p>
+            <pre><code id="claude-code"></code></pre>
+          </article>
+          <article class="card">
+            <h3>Cursor</h3>
+            <p>Cole o JSON em <code>~/.cursor/mcp.json</code> (global) ou em <code>.cursor/mcp.json</code> na pasta do projeto. Reinicie o Cursor.</p>
+          </article>
+          <article class="card">
+            <h3>VS Code (GitHub Copilot)</h3>
+            <p>Crie <code>.vscode/mcp.json</code> na pasta do projeto com o formato "VS Code (servers)" do gerador. Todos os caminhos precisam ser absolutos.</p>
+          </article>
+          <article class="card">
+            <h3>Windsurf</h3>
+            <p>Cole o JSON em <code>~/.codeium/windsurf/mcp_config.json</code> e recarregue a janela.</p>
+          </article>
+          <article class="card">
+            <h3>Cline (VS Code)</h3>
+            <p>Abra as configurações da extensão, seção "MCP Servers", escolha "Configure MCP Servers" e cole o JSON do gerador.</p>
+          </article>
+          <article class="card">
+            <h3>Gemini CLI</h3>
+            <p>Cole o JSON em <code>~/.gemini/settings.json</code> ou rode <code>gemini mcp add</code>.</p>
+          </article>
+          <article class="card">
+            <h3>ChatGPT</h3>
+            <p>
+              Conectores do ChatGPT usam um endereço HTTPS público, não um comando local. Inicie o servidor em
+              modo HTTP (<code>--http 8080</code>) e abra um túnel HTTPS para ele, por exemplo com
+              <code>cloudflared tunnel --url http://127.0.0.1:8080</code>. Use a URL
+              <code>https://SEU-ENDERECO/mcp</code> no conector. Leia a tela "Segurança" antes.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <section>
+        <h2>Modo HTTP</h2>
+        <pre><code>node main/server.js --root /caminho/da/pasta --http 8080</code></pre>
+        <p>
+          O ponto de entrada MCP fica em <code>http://127.0.0.1:8080/mcp</code>. O endereço padrão escuta só
+          na própria máquina. Use <code>--host 0.0.0.0</code> apenas em rede confiável.
+        </p>
+        <p>Para ver o estado do servidor, abra <code>http://127.0.0.1:8080/</code>.</p>
+      </section>
+
+      <section>
+        <h2>Segurança</h2>
+        <ul>
+          <li>O servidor só aceita caminhos dentro da pasta raiz informada em <code>--root</code>.</li>
+          <li>Links simbólicos que apontam para fora da raiz são recusados.</li>
+          <li>O modo HTTP não tem senha. Não publique o servidor na internet sem uma camada de acesso.</li>
+          <li>Use uma raiz com os arquivos que a IA pode ler e alterar. Evite a pasta pessoal inteira.</li>
+        </ul>
+      </section>
+    </main>
+
+    <footer>
+      <p>MCPfile - código aberto no <a href="https://github.com/agora-nao01/MCPfile">GitHub</a>.</p>
+    </footer>
+
+    <script src="app.js"></script>
+  </body>
+</html>
